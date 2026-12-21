@@ -290,6 +290,12 @@ import type {
 } from "./ipc-browser";
 import type { BrowserDockAction, BrowserDockFrame, BrowserDockPresentation } from "./ipc-browser-dock";
 import type {
+  BrowserEnginePreference,
+  BrowserEnginePreferenceChange,
+  BrowserEngineSnapshot,
+  BrowserEngineStatus,
+} from "./ipc-browser-engine";
+import type {
   AgentBrowserProfile,
   BrowserProfileList,
   BrowserProfileSummary,
@@ -1216,6 +1222,21 @@ export const IPC_ENDPOINTS = {
     startPermissionAppDrag: request<undefined, void>()("computer-use:start-permission-app-drag"),
     revealPermissionApp: request<undefined, void>()("computer-use:reveal-permission-app"),
     highlightPlacement: event<readonly ComputerUseHighlightPlacement[]>()("computer-use:highlight-placement"),
+  },
+  browserEngine: {
+    getSnapshot: request<undefined, BrowserEngineSnapshot>()("browser-engine:get-snapshot"),
+    getPreference: request<undefined, BrowserEnginePreference>()("browser-engine:get-preference"),
+    setPreference: request<BrowserEnginePreferenceChange, BrowserEngineSnapshot>()("browser-engine:set-preference"),
+    install: request<undefined, BrowserEngineSnapshot>()("browser-engine:install"),
+    chooseExtensionFolder: request<undefined, BrowserEngineSnapshot>()("browser-engine:choose-extension-folder"),
+    removeExtensionFolder: request<string, BrowserEngineSnapshot>()("browser-engine:remove-extension-folder"),
+    setExtensionEnabled: request<{ path: string; enabled: boolean }, BrowserEngineSnapshot>()(
+      "browser-engine:set-extension-enabled",
+    ),
+    chooseChromiumPath: request<undefined, BrowserEngineSnapshot>()("browser-engine:choose-chromium-path"),
+    clearChromiumPath: request<undefined, BrowserEngineSnapshot>()("browser-engine:clear-chromium-path"),
+    snapshot: event<BrowserEngineSnapshot>()("browser-engine:snapshot-event"),
+    status: event<BrowserEngineStatus>()("browser-engine:status-event"),
   },
   macAutomation: {
     request: request<readonly MacAutomationTarget[], MacAutomationResult[]>()("mac-automation:request"),
@@ -2587,6 +2608,7 @@ export const IPC_GROUP_PATHS = {
   screenAsk: "screenAsk",
   agentDock: "agentDock",
   computerUse: "computerUse",
+  browserEngine: "browserEngine",
   macAutomation: "macAutomation",
   backgroundProcesses: "backgroundProcesses",
   terminal: "terminal",

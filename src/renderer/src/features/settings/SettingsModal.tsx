@@ -61,6 +61,7 @@ import { useI18n } from "../../i18n-context";
 import { ComputerUseSetup } from "../computer-use/ComputerUseSetup";
 import { DefaultServerRecovery } from "../servers/DefaultServerRecovery";
 import type { CodexLiveAccess } from "../speech/codex-live-access";
+import { BrowserEngineSettingsPanel } from "./BrowserEngineSettingsPanel";
 import type { LiveVoiceAccountChoice } from "./LiveVoiceAccountRow";
 import { licenseContactUs, trackLicenseEvent } from "./license-analytics";
 import { createNotificationLevelsStore } from "./notification-levels-store";
@@ -441,6 +442,7 @@ export function SettingsModal(props: SettingsModalProps) {
         </Show>
 
         <Tabs.Content value="computer-use" class="settings-modal-tab-panel" data-tab="computer-use">
+          <BrowserEngineSettingsPanel />
           <ComputerUseSetup variant="settings" canChangeBrowserProfileAccess={!props.chatWindow} />
         </Tabs.Content>
 

@@ -20,6 +20,7 @@ export interface BrowserTab {
   canGoForward?: boolean;
   httpSignIn?: BrowserHttpSignIn;
   elementNotes?: BrowserElementNotes;
+  managedChromium?: true;
 }
 
 export interface BrowserPermissionRequest {

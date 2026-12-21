@@ -231,6 +231,7 @@ import { BitwardenConnectorStore } from "./bitwarden-connector-store";
 import { BrowserDockOverlay } from "./browser-dock-overlay";
 import { BrowserEgressClient } from "./browser-egress-client";
 import { BrowserEgressHost } from "./browser-egress-host";
+import { BrowserEngineService } from "./browser-engine-service";
 import { BrowserPictureInPicture } from "./browser-picture-in-picture";
 import {
   type BrowserProfileService,
@@ -770,6 +771,7 @@ const TEARDOWN_ORDER = {
   mcpHostSignIns: 29,
   meet: 29.5,
   browser: 30,
+  browserEngine: 30.5,
   browserPictureInPicture: 40,
   detachedBrowserWindow: 40.5,
   localSignIn: 41,
@@ -893,6 +895,7 @@ export interface ApplicationServices extends RemoteSessionServices {
   dashboardPagesService: DashboardPagesService;
   workflowFoldersService: WorkflowFoldersService;
   browser: BrowserHost;
+  browserEngine: BrowserEngineService;
   browserPictureInPicture: BrowserPictureInPicture;
   detachedBrowserWindow: DetachedBrowserWindow;
   localSignIn: LocalSignInWindows;
@@ -1904,6 +1907,11 @@ export async function createApplicationServices({
     const agent = store.get(agentId);
     return agent === undefined || agentOpenBotMemoryActive(agent);
   };
+  const browserEngine = new BrowserEngineService({
+    userDataPath: app.getPath("userData"),
+    getMainWindow: () => (mainWindow.isDestroyed() ? null : mainWindow),
+  });
+  await Effect.runPromise(browserEngine.load());
   const browser = new BrowserHost(mainWindow, store.downloadsRoot, join(app.getPath("userData"), BROWSER_STATE_FILE), {
     memoryLow: () => (hostMemory?.level() ?? "ok") !== "ok",
     memoryCritical: () => hostMemory?.level() === "critical",
@@ -1936,8 +1944,10 @@ export async function createApplicationServices({
       },
     },
     hideFromWindowSwitchers: hidePanelFromWindowSwitchers,
+    managedBrowser: browserEngine.bridge(),
   });
   teardown.push(TEARDOWN_ORDER.browser, "the browser", () => runCauseEffect(browser.destroy()));
+  teardown.push(TEARDOWN_ORDER.browserEngine, "the managed Chromium engine", () => browserEngine.dispose());
   await runCauseEffect(browser.restore(store.list().map((agent) => ({ id: agent.id, threadId: agent.threadId }))));
   performance.mark("openbot:services.browser");
   const browserPictureInPicture = new BrowserPictureInPicture({
@@ -5978,6 +5988,7 @@ export async function createApplicationServices({
     dashboardPagesService,
     workflowFoldersService,
     browser,
+    browserEngine,
     browserPictureInPicture,
     detachedBrowserWindow,
     localSignIn,

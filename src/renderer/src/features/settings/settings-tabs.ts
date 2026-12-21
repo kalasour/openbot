@@ -322,6 +322,8 @@ export const navItems: ReadonlyArray<SettingsNavItem> = [
     icon: MousePointer2,
     group: "settings.sections.group.thisComputer",
     rows: [
+      { titleKey: "browser.engine.title", descriptionKey: "browser.engine.subtitle" },
+      { titleKey: "browser.engine.toggle", descriptionKey: "browser.engine.toggleDescription" },
       { titleKey: "computerUse.permissions.title", descriptionKey: "computerUse.permissions.description" },
       {
         titleKey: "computerUse.browserProfileAccess.title",

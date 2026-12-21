@@ -371,6 +371,7 @@
     "./features/settings/AccountDeletionRow": "./src/features/settings/AccountDeletionRow.tsx",
     "./features/settings/ExtensionSignInSnoozeRow": "./src/features/settings/ExtensionSignInSnoozeRow.tsx",
     "./features/settings/SettingsProfileTab": "./src/features/settings/SettingsProfileTab.tsx",
+    "./features/settings/BrowserEngineSettings": "./src/features/settings/BrowserEngineSettings.tsx",
     "./features/settings/SettingsUpdatesTab": "./src/features/settings/SettingsUpdatesTab.tsx",
     "./features/settings/app-settings": "./src/features/settings/app-settings.ts",
     "./features/settings/marketplace-plugins": "./src/features/settings/marketplace-plugins.ts",

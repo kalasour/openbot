@@ -44,6 +44,8 @@ function browserWindowModel(source: BrowserWindowSource): BrowserWindowModel {
   const tabs = source.tabs();
   const activeTabId = source.activeTabId() ?? null;
   const remoteView = server?.kind === "remote" && serverSupportsCapability(server, "browser-view");
+  const activeTab = tabs.find((tab) => tab.id === activeTabId);
+  const managedView = activeTab?.managedChromium === true;
   return {
     tabs,
     activeTabId,
@@ -51,7 +53,7 @@ function browserWindowModel(source: BrowserWindowSource): BrowserWindowModel {
     history: browserSessionHistory(source.serverId()).filter(fitsWindowModel),
     canReopen: canReopenBrowserTab(source.serverId()),
     canCloseTabs: true,
-    liveViewTabId: remoteView ? activeTabId : null,
+    liveViewTabId: remoteView || managedView ? activeTabId : null,
     liveViewClipboard: serverSupportsCapability(server, "browser-view-clipboard"),
     shortcuts: source.macShortcuts() ? "mac" : "pc",
   };

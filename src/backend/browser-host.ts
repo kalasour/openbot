@@ -27,7 +27,7 @@ import type {
   BrowserViewTarget,
   BrowserVisibilityInput,
 } from "@openbot/contracts/ipc";
-import { isNumber, isString } from "@openbot/contracts/runtime-values";
+import { isDynamicRecord, isNumber, isString } from "@openbot/contracts/runtime-values";
 import type { BrowserSignInStorage } from "@openbot/contracts/team-protocol/browser-sign-in-storage-v1";
 import {
   type BrowserSignInCookie,
@@ -81,6 +81,7 @@ import { browserViewCursor } from "./browser-cursor";
 import { BrowserDiagnostics } from "./browser-diagnostics";
 import { type BrowserOperationError, browserCall, browserFailure, browserSync } from "./browser-effects";
 import { BrowserElementNotePicker } from "./browser-element-notes";
+import type { ManagedBrowserBridge, ManagedBrowserPageHandle } from "./browser-engine/managed-browser-bridge";
 import {
   type BrowserHostTab,
   type BrowserPreviewPage,
@@ -112,6 +113,7 @@ import {
   diagnosticUrl,
   isAllowedBrowserPermission,
   isAllowedMainUrl,
+  isAllowedManagedMainUrl,
   logUrlHost,
   normalizeBrowserUrl,
   preferredBrowserLanguageCodes,
@@ -695,6 +697,8 @@ export class BrowserHost {
   readonly #runningThreadIds: () => ReadonlySet<string>;
   readonly #webPreferences: ReturnType<typeof browserWebPreferences>;
   readonly #serviceWorkerPreload: string | undefined;
+  readonly #managedBrowser: ManagedBrowserBridge | null;
+  readonly #managedPages = new Map<string, ManagedBrowserPageHandle>();
 
   constructor(
     window: BrowserWindow,
@@ -732,6 +736,7 @@ export class BrowserHost {
       userBrowsing?: BrowserUserBrowsing;
       hideFromWindowSwitchers?: (window: BaseWindow) => void;
       downloadStallMs?: number;
+      managedBrowser?: ManagedBrowserBridge;
     } = {},
   ) {
     this.#window = window;
@@ -769,6 +774,7 @@ export class BrowserHost {
     this.#hideFromWindowSwitchers = options.hideFromWindowSwitchers ?? (() => {});
     this.#webPreferences = browserWebPreferences(options.pagePreload);
     this.#serviceWorkerPreload = options.serviceWorkerPreload;
+    this.#managedBrowser = options.managedBrowser ?? null;
     this.#downloadsRoot = downloadsRoot;
     this.#downloadStallMs = options.downloadStallMs ?? DOWNLOAD_STALL_MS;
     this.#statePath = statePath;
@@ -1838,6 +1844,11 @@ export class BrowserHost {
         }
         yield* Effect.all(childDrains, { concurrency: "unbounded", discard: true });
         const discarded = yield* Effect.exit(this.#recorder.discard(tabId, "tab-closed"));
+        const managedPage = this.#managedPages.get(tabId);
+        if (managedPage) {
+          this.#managedPages.delete(tabId);
+          yield* managedPage.close().pipe(Effect.ignore);
+        }
         yield* tab.engine.destroy();
         if (drained) yield* Scope.close(tab.scope, Exit.void);
         else yield* Effect.forkDetach(Scope.close(tab.scope, Exit.void), { startImmediately: true });
@@ -4232,7 +4243,7 @@ export class BrowserHost {
     const diagnostics = new BrowserDiagnostics();
     const queue = Deferred.makeUnsafe<void>();
     Deferred.doneUnsafe(queue, Exit.void);
-    return {
+    const tab: BrowserHostTab = {
       id,
       view,
       contents: view.webContents,
@@ -4258,6 +4269,46 @@ export class BrowserHost {
       viewContextMenu: null,
       lastUsedAt: Date.now(),
     };
+    if (!privateSession && this.#managedBrowser?.active()) {
+      void this.#attachManagedChromium(tab, requestedUrl);
+    }
+    return tab;
+  }
+
+  async #attachManagedChromium(tab: BrowserHostTab, url: string): Promise<void> {
+    const bridge = this.#managedBrowser;
+    if (!bridge?.active()) return;
+    try {
+      const page = await Effect.runPromise(bridge.openPage(tab.tabSession, url));
+      this.#managedPages.set(tab.id, page);
+      tab.managedChromium = {
+        profileKey: page.profileKey,
+        targetId: page.targetId,
+        sessionId: page.sessionId,
+        url,
+        title: "",
+        loading: true,
+      };
+      page.onEvent((method, params, sessionId) => {
+        if (sessionId !== page.sessionId) return;
+        if (method === "Page.frameNavigated" && isDynamicRecord(params.frame)) {
+          const frameUrl = params.frame.url;
+          if (params.frame.parentId == null && isString(frameUrl) && tab.managedChromium) {
+            tab.managedChromium.url = frameUrl;
+            tab.managedChromium.loading = false;
+            this.#emitChanged();
+          }
+        }
+        if (method === "Page.loadEventFired" && tab.managedChromium) {
+          tab.managedChromium.loading = false;
+          this.#emitChanged();
+        }
+      });
+      this.#emitChanged();
+    } catch {
+      tab.managedChromium = undefined;
+      this.#managedPages.delete(tab.id);
+    }
   }
 
   #createView(popupOptions: BrowserWindowConstructorOptions | undefined, tabSession: Session): WebContentsView {
@@ -4788,24 +4839,28 @@ export class BrowserHost {
       this.#schedulePersist();
     });
     contents.on("will-navigate", (event, url) => {
-      if (!isAllowedMainUrl(url)) event.preventDefault();
+      const tab = [...this.#tabs.values()].find((candidate) => candidate.contents === contents);
+      const allowed = tab?.managedChromium ? isAllowedManagedMainUrl(url) : isAllowedMainUrl(url);
+      if (!allowed) event.preventDefault();
     });
     contents.on("will-frame-navigate", (event) => {
       this.#blockKeptSecretNavigation(tab, event);
     });
     contents.on("will-redirect", (event) => {
       if (this.#blockKeptSecretNavigation(tab, event) || !event.isMainFrame) return;
-      if (!isAllowedMainUrl(event.url)) event.preventDefault();
+      const allowed = tab.managedChromium ? isAllowedManagedMainUrl(event.url) : isAllowedMainUrl(event.url);
+      if (!allowed) event.preventDefault();
     });
     contents.setWindowOpenHandler(({ url, referrer, postBody, disposition }) => {
       if (this.#destroying || this.#tabs.get(tab.id) !== tab) return { action: "deny" };
       const unsupported = !["foreground-tab", "background-tab", "new-window"].includes(disposition);
+      const urlAllowed = tab.managedChromium ? isAllowedManagedMainUrl(url) : isAllowedMainUrl(url);
       const failure =
         tab.secret || keptSecretIn(tab, url)
           ? sourceText("error.backend.popupSecureInput")
           : unsupported
             ? sourceText("error.backend.popupUnsupportedType")
-            : !isAllowedMainUrl(url)
+            : !urlAllowed
               ? sourceText("error.backend.popupUnsupportedAddress")
               : !this.#hasTabCapacity(tab.ownerThreadId, tab.ownerAgentId)
                 ? sourceText("error.backend.popupTabLimit")
@@ -5003,6 +5058,7 @@ export class BrowserHost {
       !tab ||
       tab.closing ||
       tab.contents.isDestroyed() ||
+      tab.managedChromium ||
       (tab.secret?.submitted && !this.#takeoverTabIds.has(tab.id)) ||
       !targetWindow ||
       targetWindow.isDestroyed()

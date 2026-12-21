@@ -180,7 +180,9 @@ export default function BrowserFullViewAdapter(adapter: { pane?: BrowserPaneMode
       liveViewTabId={
         props.server?.kind === "remote" && serverSupportsCapability(props.server, "browser-view")
           ? (activeBrowserTab()?.id ?? null)
-          : null
+          : activeBrowserTab()?.managedChromium
+            ? (activeBrowserTab()?.id ?? null)
+            : null
       }
       liveViewRuntime={props.browserRuntime ?? conversationPort().browser}
       liveViewClipboard={serverSupportsCapability(props.server, "browser-view-clipboard")}

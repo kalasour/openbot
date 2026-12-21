@@ -96,6 +96,14 @@ export interface BrowserHostTab {
   mainFrameRequestUrl?: string | undefined;
   httpSignInAnswer?: (BrowserHttpSignInRealm & { username: string; password: string }) | undefined;
   elementNotes?: BrowserHostElementNotes | undefined;
+  managedChromium?: {
+    profileKey: string;
+    targetId: string;
+    sessionId: string;
+    url: string;
+    title: string;
+    loading: boolean;
+  };
 }
 
 interface BrowserHttpSignInRealm {
@@ -140,22 +148,27 @@ export function toPublicTab(tab: BrowserHostTab): BrowserTab {
     id: tab.id,
     title: tab.secret
       ? "Secure authentication"
-      : restoredTabTitle(tab) || tab.engine.scrubText(tab.contents.getTitle()) || "New tab",
+      : restoredTabTitle(tab) ||
+        (tab.managedChromium?.title
+          ? tab.engine.scrubText(tab.managedChromium.title)
+          : tab.engine.scrubText(tab.contents.getTitle())) ||
+        "New tab",
     url: tab.secret?.origin ?? currentTabUrl(tab),
-    loading: tab.contents.isLoading(),
+    loading: tab.managedChromium?.loading ?? tab.contents.isLoading(),
     ownerThreadId: tab.ownerThreadId,
     ownerAgentId: tab.ownerAgentId,
     environment,
     recording: tab.recording,
     diagnosticErrorCount: tab.diagnostics.errorCount,
-    canGoBack: hasHistoryEntry(tab.contents, -1),
-    canGoForward: hasHistoryEntry(tab.contents, 1),
+    canGoBack: tab.managedChromium ? false : hasHistoryEntry(tab.contents, -1),
+    canGoForward: tab.managedChromium ? false : hasHistoryEntry(tab.contents, 1),
     ...(tab.openerTabId ? { openerTabId: tab.openerTabId } : {}),
     ...(tab.popupFailure ? { popupFailure: tab.popupFailure } : {}),
     ...(tab.permissionRequest ? { permissionRequest: tab.permissionRequest } : {}),
     ...(tab.httpSignIn && !tab.secret
       ? { httpSignIn: { origin: tab.httpSignIn.origin, ...(tab.httpSignIn.refused ? { refused: true as const } : {}) } }
       : {}),
+    ...(tab.managedChromium ? { managedChromium: true as const } : {}),
     ...elementNotesField(tab),
   };
 }
@@ -182,6 +195,7 @@ function publicElementNotes(tab: BrowserHostTab): BrowserElementNotes | undefine
 }
 
 export function currentTabUrl(tab: BrowserHostTab): string {
+  if (tab.managedChromium?.url) return tab.managedChromium.url;
   const currentUrl = tab.contents.getURL();
   return isPersistableBrowserUrl(currentUrl) ? currentUrl : tab.requestedUrl;
 }

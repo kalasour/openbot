@@ -93,6 +93,7 @@ import { backgroundProcessIpcHandlers } from "./ipc/background-process-handlers"
 import { billingIpcHandlers } from "./ipc/billing-handlers";
 import { bitwardenConnectorIpcHandlers } from "./ipc/bitwarden-connector-handlers";
 import { browserDockIpcHandlers } from "./ipc/browser-dock-handlers";
+import { browserEngineIpcHandlers } from "./ipc/browser-engine-handlers";
 import { browserIpcHandlers } from "./ipc/browser-handlers";
 import { channelFolderIpcHandlers } from "./ipc/channel-folder-handlers";
 import { channelMemoryIpcHandlers } from "./ipc/channel-memory-handlers";
@@ -837,6 +838,7 @@ function registerIpcHandlers({
   messaging,
   mailbox,
   browser,
+  browserEngine,
   browserPictureInPicture,
   detachedBrowserWindow,
   localSignIn,
@@ -1038,6 +1040,7 @@ function registerIpcHandlers({
       openExternal: (url) => shell.openExternal(url),
       permissionHelp: computerUsePermissionHelp,
     }),
+    ...browserEngineIpcHandlers({ browserEngine, language }),
     ...macAutomationIpcHandlers({ platform: process.platform }),
     ...backgroundProcessIpcHandlers({
       platform: process.platform,
@@ -1994,6 +1997,16 @@ if (!hasSingleInstanceLock) {
         exitAfterLogFlush();
       });
       built.requestedUpdate.on("preference", forwardUpdatePreference);
+      built.browserEngine.onSnapshot((snapshot) => {
+        for (const window of BrowserWindow.getAllWindows()) {
+          sendToRenderer(window, IPC_ENDPOINTS.browserEngine.snapshot, snapshot);
+        }
+      });
+      built.browserEngine.onStatus((status) => {
+        for (const window of BrowserWindow.getAllWindows()) {
+          sendToRenderer(window, IPC_ENDPOINTS.browserEngine.status, status);
+        }
+      });
       updater.start();
       built.requiredUpdate?.start();
       built.hostUpdateCoordinator.setStopHandler(async () => {

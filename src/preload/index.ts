@@ -330,6 +330,11 @@ import {
   decodeBrowserDockPresentation,
   decodeBrowserDockShown,
 } from "./browser-dock-decoding";
+import {
+  decodeBrowserEnginePreference,
+  decodeBrowserEngineSnapshot,
+  decodeBrowserEngineStatus,
+} from "./browser-engine-decoding";
 import { clipboardFiles } from "./clipboard-files";
 import {
   decodeComputerUseHighlightPlacements,
@@ -1083,6 +1088,19 @@ const openbotApi: OpenBotDesktopApi = {
     startPermissionAppDrag: decodeVoid,
     revealPermissionApp: decodeVoid,
     highlightPlacement: decodeComputerUseHighlightPlacements,
+  }),
+  browserEngine: bridgeGroup(IPC_ENDPOINTS.browserEngine, {
+    getSnapshot: decodeBrowserEngineSnapshot,
+    getPreference: decodeBrowserEnginePreference,
+    setPreference: decodeBrowserEngineSnapshot,
+    install: decodeBrowserEngineSnapshot,
+    chooseExtensionFolder: decodeBrowserEngineSnapshot,
+    removeExtensionFolder: decodeBrowserEngineSnapshot,
+    setExtensionEnabled: decodeBrowserEngineSnapshot,
+    chooseChromiumPath: decodeBrowserEngineSnapshot,
+    clearChromiumPath: decodeBrowserEngineSnapshot,
+    snapshot: decodeBrowserEngineSnapshot,
+    status: decodeBrowserEngineStatus,
   }),
   macAutomation: bridgeGroup(IPC_ENDPOINTS.macAutomation, {
     request: decodeMacAutomationResults,

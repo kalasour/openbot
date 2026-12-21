@@ -1817,6 +1817,106 @@ export function createMockOpenBot(options: MockOpenBotOptions = {}): MockOpenBot
       revealPermissionApp: async () => undefined,
       onHighlightPlacement: () => () => undefined,
     },
+    browserEngine: (() => {
+      let preference: import("@openbot/contracts/ipc").BrowserEnginePreference = {
+        enabled: false,
+        chromiumPath: null,
+        extensions: [],
+      };
+      const snapshotListeners = new Set<(snapshot: import("@openbot/contracts/ipc").BrowserEngineSnapshot) => void>();
+      const statusListeners = new Set<(status: import("@openbot/contracts/ipc").BrowserEngineStatus) => void>();
+      const status = (): import("@openbot/contracts/ipc").BrowserEngineStatus =>
+        preference.enabled
+          ? {
+              kind: "missing",
+              enabled: true,
+              executablePath: preference.chromiumPath,
+              version: null,
+              error: null,
+              download: null,
+              usingCustomPath: preference.chromiumPath !== null,
+            }
+          : {
+              kind: "disabled",
+              enabled: false,
+              executablePath: null,
+              version: null,
+              error: null,
+              download: null,
+              usingCustomPath: false,
+            };
+      const snapshot = (): import("@openbot/contracts/ipc").BrowserEngineSnapshot => ({
+        preference: { ...preference, extensions: preference.extensions.map((folder) => ({ ...folder })) },
+        status: status(),
+        extensions: preference.extensions.map((folder) => ({
+          id: folder.path.split(/[/\\]/).at(-1) ?? folder.path,
+          path: folder.path,
+          name: folder.path.split(/[/\\]/).at(-1) ?? folder.path,
+          version: "1.0.0",
+          manifestVersion: 3,
+          enabled: folder.enabled,
+          permissions: [],
+          source: "settings",
+          error: null,
+        })),
+      });
+      const emit = () => {
+        const next = snapshot();
+        for (const listener of snapshotListeners) listener(next);
+        for (const listener of statusListeners) listener(next.status);
+        return next;
+      };
+      return {
+        getSnapshot: async () => snapshot(),
+        getPreference: async () => snapshot().preference,
+        setPreference: async (change) => {
+          preference = {
+            ...preference,
+            ...change,
+            extensions: change.extensions ?? preference.extensions,
+          };
+          return emit();
+        },
+        install: async () => emit(),
+        chooseExtensionFolder: async () => {
+          preference = {
+            ...preference,
+            extensions: [...preference.extensions, { path: "/mock/extension", enabled: true }],
+          };
+          return emit();
+        },
+        removeExtensionFolder: async (path) => {
+          preference = {
+            ...preference,
+            extensions: preference.extensions.filter((folder) => folder.path !== path),
+          };
+          return emit();
+        },
+        setExtensionEnabled: async ({ path, enabled }) => {
+          preference = {
+            ...preference,
+            extensions: preference.extensions.map((folder) => (folder.path === path ? { ...folder, enabled } : folder)),
+          };
+          return emit();
+        },
+        chooseChromiumPath: async () => {
+          preference = { ...preference, chromiumPath: "/mock/chromium" };
+          return emit();
+        },
+        clearChromiumPath: async () => {
+          preference = { ...preference, chromiumPath: null };
+          return emit();
+        },
+        onSnapshot: (listener) => {
+          snapshotListeners.add(listener);
+          return () => snapshotListeners.delete(listener);
+        },
+        onStatus: (listener) => {
+          statusListeners.add(listener);
+          return () => statusListeners.delete(listener);
+        },
+      };
+    })(),
     openExternal: async () => undefined,
     getSentMessageStats: async () => ({ firstSentAt: "2026-10-01T09:00:00.000Z", sentCount: 40 }),
     connectProvider: async () => clone(agentStatus),

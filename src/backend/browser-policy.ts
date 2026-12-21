@@ -16,6 +16,30 @@ export function normalizeBrowserUrl(input: string): string {
   return url.toString();
 }
 
+export function isChromeExtensionUrl(value: string): boolean {
+  try {
+    return new URL(value).protocol === "chrome-extension:";
+  } catch {
+    return false;
+  }
+}
+
+export function isChromeInternalUrl(value: string): boolean {
+  try {
+    return new URL(value).protocol === "chrome:";
+  } catch {
+    return false;
+  }
+}
+
+export function isAllowedManagedMainUrl(value: string): boolean {
+  return isAllowedMainUrl(value) || isChromeExtensionUrl(value);
+}
+
+export function isBlockedAgentBrowserUrl(value: string): boolean {
+  return isChromeInternalUrl(value) || isChromeExtensionUrl(value);
+}
+
 export function browserLoadOptions(): { extraHeaders: string } {
   return { extraHeaders: "Cache-Control: no-cache\nPragma: no-cache" };
 }

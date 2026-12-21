@@ -515,6 +515,10 @@ export const messages = defineMessages("error.backend", {
   "error.backend.vaultItemSaving": "The Vault item is already being saved.",
   "error.backend.authRequestInactive": "This secure authentication request is no longer active.",
   "error.backend.secureAuthUnavailable": "Secure authentication is unavailable.",
+  "error.backend.browserEngineInstallFailed": "OpenBot could not download or install the Chromium engine.",
+  "error.backend.browserEngineUnsupportedPlatform":
+    "This computer cannot use the managed Chromium engine for Chrome extensions.",
+  "error.backend.browserEngineExecutableMissing": "OpenBot could not find the Chromium executable.",
   "error.backend.browserUrlRequired": "A browser URL is required.",
   "error.backend.browserUrlTooLong": "The browser URL is too long.",
   "error.backend.browserTabLimit": "The browser can have up to {limit} open tabs.",

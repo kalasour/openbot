@@ -15,7 +15,7 @@ import { BROWSER_VIEW_MAX_CLIPBOARD_TEXT } from "@openbot/contracts/team-protoco
 import { sourceText } from "@openbot/i18n/source";
 import { redactText } from "@openbot/logging";
 import { Deferred, Effect, Exit, Fiber, Option, Scope } from "effect";
-import type { NativeImage, WebContents } from "electron";
+import { type NativeImage, nativeImage, type WebContents } from "electron";
 import {
   BROWSER_CARD_FIELDS,
   type BrowserCardField,
@@ -118,6 +118,12 @@ import { BROWSER_VALUE_TOO_LARGE } from "./model-text-limit";
 import type { VaultCardSecret } from "./vault-items";
 
 export const SNAPSHOT_NAVIGATED_MESSAGE = "Page navigated during the browser snapshot. Take a fresh snapshot.";
+
+export interface ManagedCdpTransport {
+  send: SendCommand;
+  onEvent: (listener: (method: string, params: DynamicRecord, sessionId?: string) => void) => () => void;
+  sessionId: string;
+}
 
 const ACTION_TIMEOUT_MS = 10_000;
 const WAIT_TIMEOUT_MS = 30_000;
@@ -1030,6 +1036,11 @@ export class BrowserCdpEngine {
   #highlightSessionId: string | undefined;
   readonly #uploadDocumentIds = new Set<string>();
   readonly #targetSessions = new Map<string, { sessionId: string; url: string }>();
+  #managedTransport: ManagedCdpTransport | null = null;
+  #stopManagedEvents: (() => void) | null = null;
+  #managedLoading = false;
+  #managedUrl = "about:blank";
+  #managedTitle = "";
 
   constructor(contents: WebContents, cardScrub = new CardValueScrub(), pageRequests = new BrowserPageRequests()) {
     this.#contents = contents;
@@ -1095,6 +1106,84 @@ export class BrowserCdpEngine {
       this.#clearDebuggerSessions();
       this.#restoreEmulation();
     });
+  }
+
+  bindManagedTransport(transport: ManagedCdpTransport): void {
+    this.unbindManagedTransport();
+    this.#managedTransport = transport;
+    this.#managedLoading = false;
+    this.#stopManagedEvents = transport.onEvent((method, params, sessionId) => {
+      if (sessionId !== undefined && sessionId !== transport.sessionId) return;
+      if (method === "Page.frameNavigated" && isDynamicRecord(params.frame)) {
+        const frame = params.frame;
+        if (frame.parentId == null) {
+          this.#managedLoading = true;
+          this.#navigationGeneration += 1;
+          this.#documentGeneration += 1;
+          const frameUrl = frame.url;
+          if (isString(frameUrl)) this.#managedUrl = frameUrl;
+          this.#committedDocument = this.#documentGeneration;
+        }
+      }
+      if (method === "Page.domContentEventFired" || method === "Page.loadEventFired") {
+        this.#readyDocument = this.#documentGeneration;
+        this.#managedLoading = false;
+      }
+      if (method === "Page.javascriptDialogOpening" && isRecord(params)) this.#dialogOpened(params);
+      if (method === "Page.javascriptDialogClosed") this.#dialogClosed();
+      if (method === "Target.attachedToTarget" && isRecord(params)) {
+        const attachedSessionId = stringValue(params.sessionId) || sessionId || "";
+        const targetInfo = recordValue(params.targetInfo);
+        const targetId = stringValue(targetInfo?.targetId);
+        if (attachedSessionId && targetId && targetInfo?.type === "iframe") {
+          this.#targetSessions.set(targetId, { sessionId: attachedSessionId, url: stringValue(targetInfo?.url) });
+        }
+      }
+      if (method === "Target.detachedFromTarget" && isRecord(params)) {
+        this.#forgetTargetSession(stringValue(params.sessionId));
+      }
+      if (method === "Target.targetInfoChanged" && isRecord(params)) {
+        const targetInfo = recordValue(params.targetInfo);
+        const title = stringValue(targetInfo?.title);
+        if (title) this.#managedTitle = title;
+        const url = stringValue(targetInfo?.url);
+        if (url) this.#managedUrl = url;
+      }
+    });
+  }
+
+  unbindManagedTransport(): void {
+    this.#stopManagedEvents?.();
+    this.#stopManagedEvents = null;
+    this.#managedTransport = null;
+    this.#managedLoading = false;
+  }
+
+  usesManagedTransport(): boolean {
+    return this.#managedTransport !== null;
+  }
+
+  managedPageUrl(): string {
+    return this.#managedUrl;
+  }
+
+  managedPageTitle(): string {
+    return this.#managedTitle;
+  }
+
+  #pageTitle(): string {
+    if (this.#managedTransport) return this.#managedTitle || this.#contents.getTitle();
+    return this.#contents.getTitle();
+  }
+
+  #pageUrl(): string {
+    if (this.#managedTransport) return this.#managedUrl || this.#contents.getURL();
+    return this.#contents.getURL();
+  }
+
+  #pageLoading(): boolean {
+    if (this.#managedTransport) return this.#managedLoading;
+    return this.#contents.isLoading();
   }
 
   #restoreEmulation(): void {
@@ -1170,9 +1259,9 @@ export class BrowserCdpEngine {
         const snapshot: BrowserSnapshot = {
           tabId: context.tabId,
           revision: context.revision,
-          title: this.#contents.getTitle().slice(0, 500),
-          url: this.#contents.getURL(),
-          loading: this.#contents.isLoading(),
+          title: this.#pageTitle().slice(0, 500),
+          url: this.#pageUrl(),
+          loading: this.#pageLoading(),
           viewport,
           text: parsed.text,
           elements: parsed.elements,
@@ -1222,12 +1311,12 @@ export class BrowserCdpEngine {
     this: BrowserCdpEngine,
   ): Effect.fn.Return<BrowserPageStatus, BrowserOperationError> {
     const focus = yield* this.#leaseEffect((send) => collectFocus(send)).pipe(Effect.catch(() => Effect.succeed(null)));
-    if (this.#closing || this.#contents.isDestroyed())
+    if (this.#closing || (!this.#managedTransport && this.#contents.isDestroyed()))
       return yield* browserFailure(new Error("Browser tab was closed."));
     return {
-      title: this.#cardScrub.text(this.#contents.getTitle().slice(0, 500)),
-      url: this.#cardScrub.text(this.#contents.getURL()),
-      loading: this.#contents.isLoading(),
+      title: this.#cardScrub.text(this.#pageTitle().slice(0, 500)),
+      url: this.#cardScrub.text(this.#pageUrl()),
+      loading: this.#pageLoading(),
       focus: focus && { ...focus, name: this.#cardScrub.text(focus.name) },
     };
   });
@@ -2598,7 +2687,9 @@ export class BrowserCdpEngine {
           cssSize = { width: Math.round(clip.width / zoom), height: Math.round(clip.height / zoom) };
         }
         return yield* Effect.gen({ self: this }, function* () {
-          const image = yield* browserCall(() => this.#contents.capturePage(clip));
+          const image = this.#managedTransport
+            ? yield* this.#captureManagedScreenshot(send, clip)
+            : yield* browserCall(() => this.#contents.capturePage(clip));
           if (!cssPixels || !cssSize || cssSize.width < 1 || cssSize.height < 1) return image;
           const size = image.getSize();
           if (size.width <= cssSize.width && size.height <= cssSize.height) return image;
@@ -2650,20 +2741,23 @@ export class BrowserCdpEngine {
       sequence += 1;
       onFrame({ image: Buffer.from(data, "base64"), width, height, sequence });
     });
-    const listener = (_event: unknown, method: string, params?: DynamicRecord | unknown, sessionId?: string): void => {
-      if (method !== "Page.screencastFrame" || !isDynamicRecord(params)) return;
+    const offerFrame = (params: DynamicRecord) => {
       const metadata = recordValue(params.metadata);
       const data = stringValue(params.data);
-      const frameSessionId = numberValue(params.sessionId);
-      void this.#contents.debugger
-        .sendCommand("Page.screencastFrameAck", { sessionId: frameSessionId }, sessionId || undefined)
-        .catch(() => undefined);
       if (!data) return;
       pacer.offer({
         data,
         width: Math.max(1, Math.round(numberValue(metadata?.deviceWidth))),
         height: Math.max(1, Math.round(numberValue(metadata?.deviceHeight))),
       });
+    };
+    const listener = (_event: unknown, method: string, params?: DynamicRecord | unknown, sessionId?: string): void => {
+      if (method !== "Page.screencastFrame" || !isDynamicRecord(params)) return;
+      const frameSessionId = numberValue(params.sessionId);
+      void this.#contents.debugger
+        .sendCommand("Page.screencastFrameAck", { sessionId: frameSessionId }, sessionId || undefined)
+        .catch(() => undefined);
+      offerFrame(params);
     };
     const running = yield* Effect.forkIn(
       Effect.gen({ self: this }, function* () {
@@ -2676,8 +2770,22 @@ export class BrowserCdpEngine {
             yield* this.#leaseEffect(
               (send) =>
                 Effect.gen({ self: this }, function* () {
-                  this.#contents.debugger.on("message", listener);
-                  this.#contents.debugger.on("detach", onDetach);
+                  const managed = this.#managedTransport;
+                  const stopManagedFrames = managed
+                    ? managed.onEvent((method, params, sessionId) => {
+                        if (sessionId !== undefined && sessionId !== managed.sessionId) return;
+                        if (method !== "Page.screencastFrame" || !isDynamicRecord(params)) return;
+                        const frameSessionId = numberValue(params.sessionId);
+                        void Effect.runPromise(
+                          send("Page.screencastFrameAck", { sessionId: frameSessionId }).pipe(Effect.ignore),
+                        );
+                        offerFrame(params);
+                      })
+                    : null;
+                  if (!managed) {
+                    this.#contents.debugger.on("message", listener);
+                    this.#contents.debugger.on("detach", onDetach);
+                  }
                   yield* Effect.gen({ self: this }, function* () {
                     yield* send("Page.startScreencast", {
                       format: "jpeg",
@@ -2694,8 +2802,11 @@ export class BrowserCdpEngine {
                   }).pipe(
                     Effect.ensuring(
                       Effect.gen({ self: this }, function* () {
-                        this.#contents.debugger.off("message", listener);
-                        this.#contents.debugger.off("detach", onDetach);
+                        stopManagedFrames?.();
+                        if (!managed) {
+                          this.#contents.debugger.off("message", listener);
+                          this.#contents.debugger.off("detach", onDetach);
+                        }
                         if (!stopRequested) return;
                         yield* send("Page.stopScreencast").pipe(Effect.ignore);
                         if (!releaseViewport()) return;
@@ -3090,6 +3201,10 @@ export class BrowserCdpEngine {
     this: BrowserCdpEngine,
     url: string,
   ): Effect.fn.Return<void, BrowserOperationError> {
+    if (this.#managedTransport) {
+      this.#managedLoading = true;
+      this.#managedUrl = url;
+    }
     yield* this.#leaseEffect(
       (send) =>
         Effect.gen({ self: this }, function* () {
@@ -3113,8 +3228,47 @@ export class BrowserCdpEngine {
     );
   });
 
+  readonly reload = Effect.fn("BrowserCdp.reload")(function* (
+    this: BrowserCdpEngine,
+    ignoreCache = true,
+  ): Effect.fn.Return<void, BrowserOperationError> {
+    if (this.#managedTransport) this.#managedLoading = true;
+    yield* this.#leaseEffect(
+      (send) =>
+        Effect.gen({ self: this }, function* () {
+          yield* send("Page.reload", { ignoreCache });
+          yield* this.#waitForLoadingKeepingCommittedDocument(WAIT_TIMEOUT_MS);
+        }),
+      false,
+    );
+  });
+
+  readonly navigateHistory = Effect.fn("BrowserCdp.navigateHistory")(function* (
+    this: BrowserCdpEngine,
+    direction: "back" | "forward",
+  ): Effect.fn.Return<void, BrowserOperationError> {
+    if (this.#managedTransport) this.#managedLoading = true;
+    yield* this.#leaseEffect(
+      (send) =>
+        Effect.gen({ self: this }, function* () {
+          const history = yield* send("Page.getNavigationHistory");
+          const currentIndex = numberValue(history.currentIndex);
+          const entries = Array.isArray(history.entries) ? history.entries : [];
+          const next = entries[direction === "back" ? currentIndex - 1 : currentIndex + 1];
+          if (!isDynamicRecord(next)) {
+            return yield* browserFailure(new Error(`Cannot go ${direction} in browser history.`));
+          }
+          const entryId = numberValue(next.id);
+          yield* send("Page.navigateToHistoryEntry", { entryId });
+          yield* this.#waitForLoadingKeepingCommittedDocument(WAIT_TIMEOUT_MS);
+        }),
+      false,
+    );
+  });
+
   readonly destroy = Effect.fn("BrowserCdp.destroy")(function* (this: BrowserCdpEngine) {
     this.#disposed = true;
+    this.unbindManagedTransport();
     yield* Scope.close(this.#scope, Exit.void);
     this.#retainDebugger = false;
     this.#location = null;
@@ -3176,7 +3330,7 @@ export class BrowserCdpEngine {
                 ),
               );
             }
-            if (condition.state === "load") matched &&= !this.#contents.isLoading();
+            if (condition.state === "load") matched &&= !this.#pageLoading();
             if (condition.state === "domcontentloaded") {
               const contextId = yield* automationContextId(send);
               const result = yield* send("Runtime.evaluate", {
@@ -3271,7 +3425,7 @@ export class BrowserCdpEngine {
       Effect.gen({ self: this }, function* () {
         while (true) {
           const navigationGeneration = this.#navigationGeneration;
-          if (this.#contents.isLoading()) yield* this.#waitForDocumentReady(deadline);
+          if (this.#pageLoading()) yield* this.#waitForDocumentReady(deadline);
           const [contexts] = yield* Effect.all(
             [
               watchDomAcrossTargets(send, this.#snapshotTargets(), Math.min(deadline - Date.now(), 1_500)),
@@ -3309,8 +3463,39 @@ export class BrowserCdpEngine {
   });
 
   #documentReady(): boolean {
+    if (this.#managedTransport) {
+      return this.#readyDocument === this.#documentGeneration && !this.#managedLoading;
+    }
     return this.#readyDocument === this.#documentGeneration || !this.#contents.isLoading();
   }
+
+  readonly #captureManagedScreenshot = Effect.fn("BrowserCdp.captureManagedScreenshot")(function* (
+    this: BrowserCdpEngine,
+    send: SendCommand,
+    clip: { x: number; y: number; width: number; height: number } | undefined,
+  ): Effect.fn.Return<NativeImage, BrowserOperationError> {
+    const result = yield* send("Page.captureScreenshot", {
+      format: "jpeg",
+      quality: 80,
+      fromSurface: true,
+      ...(clip
+        ? {
+            clip: {
+              x: clip.x,
+              y: clip.y,
+              width: clip.width,
+              height: clip.height,
+              scale: 1,
+            },
+          }
+        : {}),
+    });
+    const data = stringValue(result.data);
+    if (!data) return yield* browserFailure(new Error("Browser preview is empty."));
+    const image = nativeImage.createFromBuffer(Buffer.from(data, "base64"));
+    if (image.isEmpty()) return yield* browserFailure(new Error("Browser preview is empty."));
+    return image;
+  });
 
   #waitForDocumentReady(deadline: number): Effect.Effect<void, BrowserOperationError> {
     return Effect.gen({ self: this }, function* () {
@@ -3326,6 +3511,15 @@ export class BrowserCdpEngine {
   }
 
   #waitForLoadingKeepingCommittedDocument(timeoutMs: number): Effect.Effect<void, BrowserOperationError> {
+    if (this.#managedTransport) {
+      return Effect.gen({ self: this }, function* () {
+        const deadline = Date.now() + Math.max(1, timeoutMs);
+        while (Date.now() < deadline) {
+          if (this.#committedDocument === this.#documentGeneration && !this.#managedLoading) return;
+          yield* Effect.sleep(50);
+        }
+      }).pipe(Effect.catchIf(isCommittedNavigationTimeout, () => Effect.void));
+    }
     return waitForLoading(this.#contents, timeoutMs, () => this.#committedDocument === this.#documentGeneration).pipe(
       Effect.catchIf(isCommittedNavigationTimeout, () => Effect.void),
     );
@@ -4039,30 +4233,51 @@ export class BrowserCdpEngine {
     operation: (send: SendCommand) => Effect.Effect<T, BrowserOperationError>,
     attachFrames = true,
   ): Effect.fn.Return<T, BrowserOperationError> {
-    if (this.#disposed || this.#closing || this.#contents.isDestroyed())
+    const managed = this.#managedTransport;
+    if (this.#disposed || this.#closing || (!managed && this.#contents.isDestroyed()))
       return yield* browserFailure(new Error("Browser tab was closed."));
-    if (this.#contents.isCrashed())
+    if (!managed && this.#contents.isCrashed())
       return yield* browserFailure(new Error("The page of this browser tab stopped. Load it again with navigate."));
-    if (!this.#contents.debugger.isAttached()) {
+    if (!managed && !this.#contents.debugger.isAttached()) {
       yield* browserSync(() => this.#contents.debugger.attach("1.3"));
       this.#ownsDebugger = true;
     }
     this.#activeLeases += 1;
-    const send: SendCommand = (method, params = {}, sessionId) =>
-      Effect.gen({ self: this }, function* () {
-        const result = yield* browserCall(() => this.#contents.debugger.sendCommand(method, params, sessionId)).pipe(
-          Effect.tapError((failure) =>
-            Effect.sync(() => {
-              if (sessionId !== undefined && isSessionGone(failure)) this.#forgetTargetSession(sessionId);
-            }),
-          ),
-        );
-        if (!isDynamicRecord(result))
-          return yield* browserFailure(new Error(`CDP ${method} returned an invalid result.`));
-        return result;
-      });
+    const send: SendCommand = managed
+      ? (method, params = {}, sessionId) =>
+          Effect.gen({ self: this }, function* () {
+            const result = yield* managed.send(method, params, sessionId ?? managed.sessionId).pipe(
+              Effect.tapError((failure) =>
+                Effect.sync(() => {
+                  if (sessionId !== undefined && isSessionGone(failure)) this.#forgetTargetSession(sessionId);
+                }),
+              ),
+            );
+            if (!isDynamicRecord(result))
+              return yield* browserFailure(new Error(`CDP ${method} returned an invalid result.`));
+            return result;
+          })
+      : (method, params = {}, sessionId) =>
+          Effect.gen({ self: this }, function* () {
+            const result = yield* browserCall(() =>
+              this.#contents.debugger.sendCommand(method, params, sessionId),
+            ).pipe(
+              Effect.tapError((failure) =>
+                Effect.sync(() => {
+                  if (sessionId !== undefined && isSessionGone(failure)) this.#forgetTargetSession(sessionId);
+                }),
+              ),
+            );
+            if (!isDynamicRecord(result))
+              return yield* browserFailure(new Error(`CDP ${method} returned an invalid result.`));
+            return result;
+          });
     return yield* Effect.gen({ self: this }, function* () {
-      if ((this.#dialogWatches.size > 0 || this.#viewDialogWatches > 0) && this.#ownsDebugger && !this.#pageEnabled) {
+      if (
+        (this.#dialogWatches.size > 0 || this.#viewDialogWatches > 0) &&
+        (this.#ownsDebugger || managed) &&
+        !this.#pageEnabled
+      ) {
         yield* send("Page.enable");
         this.#pageEnabled = true;
       }

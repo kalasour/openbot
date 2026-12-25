@@ -846,7 +846,21 @@ export class BrowserHost {
     this.#syncAttachedView();
     this.#emitChanged();
 
-    for (const tab of tabs) tab.pendingRestore = () => loadSavedPage(tab);
+    for (const tab of tabs) {
+      tab.pendingRestore = () =>
+        Effect.gen({ self: this }, function* () {
+          if (!tab.privateSession && this.#managedBrowser?.active()) {
+            const attached = yield* this.#attachManagedChromium(tab, tab.requestedUrl).pipe(
+              Effect.catch(() => Effect.succeed(false)),
+            );
+            if (attached) {
+              yield* tab.engine.setEnvironment(tab.environment).pipe(Effect.ignore);
+              return;
+            }
+          }
+          yield* loadSavedPage(tab);
+        });
+    }
     const activeTab = this.#activeTabId ? this.#tabs.get(this.#activeTabId) : undefined;
     if (activeTab && this.#visible) yield* this.#wake(activeTab);
   }).bind(this);
@@ -1434,51 +1448,58 @@ export class BrowserHost {
       const loadGeneration = tab.loadGeneration;
       yield* Effect.gen({ self: this }, function* () {
         tab.opening = true;
-        yield* navigateAndWait(
-          tab.contents,
-          () => tab.contents.loadURL(normalizedUrl, browserLoadOptions()),
-          firstLoadTimeoutMs,
-          "keep",
-          firstLoadEnd,
-        ).pipe(
-          Effect.catchIf(isCommittedNavigationTimeout, () => Effect.void),
-          Effect.ensuring(Effect.sync(() => (tab.opening = false))),
-        );
+        const usedManaged =
+          !privateSession && this.#managedBrowser?.active()
+            ? yield* this.#attachManagedChromium(tab, normalizedUrl).pipe(Effect.catch(() => Effect.succeed(false)))
+            : false;
+        if (!usedManaged) {
+          yield* navigateAndWait(
+            tab.contents,
+            () => tab.contents.loadURL(normalizedUrl, browserLoadOptions()),
+            firstLoadTimeoutMs,
+            "keep",
+            firstLoadEnd,
+          ).pipe(Effect.catchIf(isCommittedNavigationTimeout, () => Effect.void));
+        }
+        tab.opening = false;
+        this.#syncAttachedView();
         if (focus) {
           this.#focusTab(tab);
           setImmediate(() => this.#focusTab(tab));
         } else restoreWebContentsFocus(previouslyFocused, tab.contents);
-      }).pipe(
-        Effect.catch((operationFailure) =>
-          Effect.gen({ self: this }, function* () {
-            const error = operationFailure.cause;
-            if (this.#tabs.get(tab.id) === tab && tab.loadGeneration !== loadGeneration) return;
-            if (this.#tabs.get(tab.id) === tab && (closeOnFailure || tab.contents.isDestroyed())) {
-              this.#unmountView(tab.view);
-              this.#tabs.delete(tab.id);
-              this.#forgetLocation(tab.id);
-              this.#userControlTabIds.delete(tab.id);
-              this.#teachRecordings.delete(tab.id);
-              this.#completeUserControlWaiters(tab.id);
-              yield* tab.engine.destroy();
-              tab.contents.close();
-              if (this.#activeTabId === tab.id) {
-                this.#activeTabId = this.#tabs.keys().next().value ?? null;
+      })
+        .pipe(Effect.ensuring(Effect.sync(() => (tab.opening = false))))
+        .pipe(
+          Effect.catch((operationFailure) =>
+            Effect.gen({ self: this }, function* () {
+              const error = operationFailure.cause;
+              if (this.#tabs.get(tab.id) === tab && tab.loadGeneration !== loadGeneration) return;
+              if (this.#tabs.get(tab.id) === tab && (closeOnFailure || tab.contents.isDestroyed())) {
+                this.#unmountView(tab.view);
+                this.#tabs.delete(tab.id);
+                this.#forgetLocation(tab.id);
+                this.#userControlTabIds.delete(tab.id);
+                this.#teachRecordings.delete(tab.id);
+                this.#completeUserControlWaiters(tab.id);
+                yield* tab.engine.destroy();
+                tab.contents.close();
+                if (this.#activeTabId === tab.id) {
+                  this.#activeTabId = this.#tabs.keys().next().value ?? null;
+                }
+                this.#syncAttachedView();
               }
-              this.#syncAttachedView();
-            }
-            this.#emitChanged();
-            yield* this.#persistState();
-            const proxyFailure = yield* this.#loadFailure(tab, operationFailure, normalizedUrl);
-            if (proxyFailure !== operationFailure) return yield* proxyFailure;
-            const certificateFailure = closeOnFailure ? operationFailure : certificateLoadFailure(operationFailure);
-            if (certificateFailure !== operationFailure) return yield* certificateFailure;
-            return yield* browserFailure(
-              new Error(sourceText("error.backend.browserOpenFailed", { url: normalizedUrl, reason: String(error) })),
-            );
-          }),
-        ),
-      );
+              this.#emitChanged();
+              yield* this.#persistState();
+              const proxyFailure = yield* this.#loadFailure(tab, operationFailure, normalizedUrl);
+              if (proxyFailure !== operationFailure) return yield* proxyFailure;
+              const certificateFailure = closeOnFailure ? operationFailure : certificateLoadFailure(operationFailure);
+              if (certificateFailure !== operationFailure) return yield* certificateFailure;
+              return yield* browserFailure(
+                new Error(sourceText("error.backend.browserOpenFailed", { url: normalizedUrl, reason: String(error) })),
+              );
+            }),
+          ),
+        );
 
       return toPublicTab(tab);
     }).pipe(Effect.onInterrupt(() => this.close(tab.id).pipe(Effect.ignore)));
@@ -1517,6 +1538,10 @@ export class BrowserHost {
     yield* this.#leaveSilentPage(tabId, direction);
     yield* this.#enqueue(tabId, (tab) =>
       Effect.gen({ self: this }, function* () {
+        if (tab.managedChromium) {
+          yield* this.#runManagedHistory(tab, direction);
+          return;
+        }
         yield* untilStopped(
           tab,
           navigateAndWait(tab.contents, () => navigateHistory(tab.contents, direction)),
@@ -1539,6 +1564,21 @@ export class BrowserHost {
         Effect.gen({ self: this }, function* () {
           tab.loadGeneration += 1;
           tab.focusOnCommit = true;
+          if (tab.managedChromium) {
+            yield* this.#runManagedNavigate(tab, normalizedUrl).pipe(
+              Effect.catch((failure) =>
+                this.#loadFailure(tab, failure, normalizedUrl).pipe(
+                  Effect.flatMap((loadFailure) => Effect.fail(certificateLoadFailure(loadFailure))),
+                ),
+              ),
+              Effect.ensuring(
+                Effect.sync(() => {
+                  tab.focusOnCommit = false;
+                }),
+              ),
+            );
+            return;
+          }
           yield* untilStopped(
             tab,
             navigateAndWait(
@@ -1582,6 +1622,10 @@ export class BrowserHost {
       tabId,
       (tab) =>
         Effect.gen({ self: this }, function* () {
+          if (tab.managedChromium) {
+            yield* this.#runManagedReload(tab);
+            return;
+          }
           return yield* untilStopped(
             tab,
             navigateAndWait(tab.contents, () => {
@@ -1847,6 +1891,8 @@ export class BrowserHost {
         const managedPage = this.#managedPages.get(tabId);
         if (managedPage) {
           this.#managedPages.delete(tabId);
+          tab.managedChromium = undefined;
+          tab.engine.unbindManagedTransport();
           yield* managedPage.close().pipe(Effect.ignore);
         }
         yield* tab.engine.destroy();
@@ -3660,6 +3706,21 @@ export class BrowserHost {
       (tab, deadline, _markDispatched, keepPageLoading) =>
         Effect.gen({ self: this }, function* () {
           const operationTimeout = yield* browserSync(() => remainingTime(deadline, "Browser navigate timed out."));
+          if (tab.managedChromium) {
+            if (url) {
+              const normalizedUrl = yield* browserSync(() => normalizeBrowserUrl(url));
+              yield* this.#runManagedNavigate(tab, normalizedUrl).pipe(
+                Effect.catch((failure) =>
+                  this.#loadFailure(tab, failure, normalizedUrl).pipe(Effect.flatMap(Effect.fail)),
+                ),
+              );
+            } else if (direction === "reload") {
+              yield* this.#runManagedReload(tab);
+            } else if (direction === "back" || direction === "forward") {
+              yield* this.#runManagedHistory(tab, direction);
+            }
+            return;
+          }
           const loadKeepingCommittedPage = (initiate: () => boolean | Promise<unknown>) =>
             navigateAndWait(tab.contents, initiate, operationTimeout, "keep", "ready").pipe(
               Effect.catchIf(isCommittedNavigationTimeout, () => Effect.sync(keepPageLoading)),
@@ -4269,47 +4330,121 @@ export class BrowserHost {
       viewContextMenu: null,
       lastUsedAt: Date.now(),
     };
-    if (!privateSession && this.#managedBrowser?.active()) {
-      void this.#attachManagedChromium(tab, requestedUrl);
-    }
     return tab;
   }
 
-  async #attachManagedChromium(tab: BrowserHostTab, url: string): Promise<void> {
+  readonly #attachManagedChromium = Effect.fn("BrowserHost.attachManagedChromium")(function* (
+    this: BrowserHost,
+    tab: BrowserHostTab,
+    url: string,
+  ): Effect.fn.Return<boolean, BrowserOperationError> {
     const bridge = this.#managedBrowser;
-    if (!bridge?.active()) return;
-    try {
-      const page = await Effect.runPromise(bridge.openPage(tab.tabSession, url));
+    if (!bridge?.active()) return false;
+    return yield* Effect.gen({ self: this }, function* () {
+      const page = yield* bridge.openPage(tab.tabSession, "about:blank");
       this.#managedPages.set(tab.id, page);
       tab.managedChromium = {
         profileKey: page.profileKey,
         targetId: page.targetId,
         sessionId: page.sessionId,
-        url,
+        url: "about:blank",
         title: "",
         loading: true,
       };
+      tab.engine.bindManagedTransport({
+        send: page.send,
+        onEvent: page.onEvent,
+        sessionId: page.sessionId,
+      });
+      yield* page.send("Target.setDiscoverTargets", { discover: true }).pipe(Effect.ignore);
       page.onEvent((method, params, sessionId) => {
-        if (sessionId !== page.sessionId) return;
+        if (sessionId !== undefined && sessionId !== page.sessionId) return;
+        if (!tab.managedChromium) return;
         if (method === "Page.frameNavigated" && isDynamicRecord(params.frame)) {
           const frameUrl = params.frame.url;
-          if (params.frame.parentId == null && isString(frameUrl) && tab.managedChromium) {
+          if (params.frame.parentId == null && isString(frameUrl)) {
             tab.managedChromium.url = frameUrl;
-            tab.managedChromium.loading = false;
             this.#emitChanged();
           }
         }
-        if (method === "Page.loadEventFired" && tab.managedChromium) {
+        if (method === "Page.loadEventFired") {
           tab.managedChromium.loading = false;
+          tab.managedChromium.title = tab.engine.managedPageTitle() || tab.managedChromium.title;
           this.#emitChanged();
         }
+        if (method === "Target.targetInfoChanged" && isDynamicRecord(params.targetInfo)) {
+          const title = params.targetInfo.title;
+          if (isString(title) && title) {
+            tab.managedChromium.title = title;
+            this.#emitChanged();
+          }
+        }
       });
+      this.#syncAttachedView();
       this.#emitChanged();
-    } catch {
-      tab.managedChromium = undefined;
-      this.#managedPages.delete(tab.id);
+      yield* this.#runManagedNavigate(tab, url);
+      return true;
+    }).pipe(
+      Effect.tapError(() =>
+        Effect.sync(() => {
+          tab.engine.unbindManagedTransport();
+          const page = this.#managedPages.get(tab.id);
+          this.#managedPages.delete(tab.id);
+          tab.managedChromium = undefined;
+          if (page) void Effect.runPromise(page.close().pipe(Effect.ignore));
+          this.#syncAttachedView();
+        }),
+      ),
+    );
+  });
+
+  readonly #runManagedNavigate = Effect.fn("BrowserHost.runManagedNavigate")(function* (
+    this: BrowserHost,
+    tab: BrowserHostTab,
+    url: string,
+  ): Effect.fn.Return<void, BrowserOperationError> {
+    tab.requestedUrl = url;
+    if (tab.managedChromium) tab.managedChromium.loading = true;
+    this.#emitChanged();
+    yield* tab.engine.navigate(url);
+    if (tab.managedChromium) {
+      tab.managedChromium.url = tab.engine.managedPageUrl() || url;
+      tab.managedChromium.title = tab.engine.managedPageTitle();
+      tab.managedChromium.loading = false;
     }
-  }
+    this.#emitChanged();
+  });
+
+  readonly #runManagedReload = Effect.fn("BrowserHost.runManagedReload")(function* (
+    this: BrowserHost,
+    tab: BrowserHostTab,
+  ): Effect.fn.Return<void, BrowserOperationError> {
+    if (tab.managedChromium) tab.managedChromium.loading = true;
+    this.#emitChanged();
+    yield* tab.engine.reload(true);
+    if (tab.managedChromium) {
+      tab.managedChromium.url = tab.engine.managedPageUrl() || tab.managedChromium.url;
+      tab.managedChromium.title = tab.engine.managedPageTitle();
+      tab.managedChromium.loading = false;
+    }
+    this.#emitChanged();
+  });
+
+  readonly #runManagedHistory = Effect.fn("BrowserHost.runManagedHistory")(function* (
+    this: BrowserHost,
+    tab: BrowserHostTab,
+    direction: "back" | "forward",
+  ): Effect.fn.Return<void, BrowserOperationError> {
+    if (tab.managedChromium) tab.managedChromium.loading = true;
+    this.#emitChanged();
+    yield* tab.engine.navigateHistory(direction);
+    if (tab.managedChromium) {
+      tab.managedChromium.url = tab.engine.managedPageUrl() || tab.managedChromium.url;
+      tab.managedChromium.title = tab.engine.managedPageTitle();
+      tab.managedChromium.loading = false;
+    }
+    this.#emitChanged();
+  });
 
   #createView(popupOptions: BrowserWindowConstructorOptions | undefined, tabSession: Session): WebContentsView {
     const view = new WebContentsView({
@@ -5729,6 +5864,13 @@ const VIEW_START_CHECK_MS = 3_000;
 
 const reloadCrashedPage = Effect.fn("BrowserHost.reloadCrashedPage")(function* (tab: BrowserHostTab) {
   const url = currentTabUrl(tab);
+  if (tab.managedChromium || tab.engine.usesManagedTransport()) {
+    yield* tab.engine
+      .navigate(url && url !== "about:blank" ? url : tab.requestedUrl)
+      .pipe(Effect.timeoutOption(CRASH_RELOAD_TIMEOUT_MS), Effect.ignore);
+    yield* tab.engine.setEnvironment(tab.environment);
+    return;
+  }
   yield* browserCall(() => tab.contents.loadURL(url && url !== "about:blank" ? url : tab.requestedUrl)).pipe(
     Effect.timeoutOption(CRASH_RELOAD_TIMEOUT_MS),
     Effect.ignore,

@@ -9,3 +9,5 @@
 
 - Chromium download on macOS keeps the safe relative symlinks inside the `.app` and `.framework`
   bundles, so Download Chromium succeeds on Apple Silicon and Intel Macs.
+- The managed Chromium engine runs headless and shows pages only inside OpenBot's built-in Browser
+  panel. It no longer opens a separate Chrome for Testing window.

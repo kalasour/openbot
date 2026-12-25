@@ -320,6 +320,8 @@ export const messages = defineMessages("browser", {
   "browser.engine.manifestVersion": "Manifest V{version}",
   "browser.engine.chooseChromiumPath": "Choose a Chromium executable",
   "browser.engine.customPath": "Custom Chromium path",
+  "browser.engine.customPathDescription":
+    "Point OpenBot at a local Chromium executable. Leave this empty to use the Chromium that OpenBot downloads.",
   "browser.engine.clearCustomPath": "Use the OpenBot Chromium download",
   "browser.engine.failed": "OpenBot could not change the Chromium engine settings.",
 });

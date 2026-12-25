@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { createReadStream, createWriteStream } from "node:fs";
-import { chmod, type FileHandle, mkdir, open, readdir, readlink, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { chmod, type FileHandle, mkdir, open, readdir, readlink, symlink, writeFile } from "node:fs/promises";
+import { dirname, join, resolve, sep } from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
@@ -31,6 +31,17 @@ export function isSafeLinkTarget(target: string): boolean {
     target.split("/").every((part) => part !== "..")
   );
 }
+
+export function linkTargetStaysInRoot(root: string, linkPath: string, target: string): boolean {
+  if (!isSafeLinkTarget(target)) return false;
+  const resolvedRoot = resolve(root);
+  const resolved = resolve(dirname(linkPath), target);
+  return resolved === resolvedRoot || resolved.startsWith(`${resolvedRoot}${sep}`);
+}
+
+export type ExtractZipTreeOptions = {
+  links?: boolean;
+};
 
 export const assertSafeArchive = Effect.fn("ProviderArchive.assertSafeArchive")(function* (
   path: string,
@@ -105,15 +116,18 @@ interface ZipEntry {
   bytes: number;
   localHeaderOffset: number;
   unixPermissions: number;
+  symlink: boolean;
 }
 
 const ZIP_END_MAX_BYTES = 22 + 0xffff;
 const ZIP_UNIX_TYPE_MASK = 0o170000;
 const ZIP_UNIX_REGULAR_FILE = 0o100000;
 const ZIP_UNIX_DIRECTORY = 0o040000;
+const ZIP_UNIX_SYMLINK = 0o120000;
 const ZIP_UNIX_PERMISSIONS_MASK = 0o777;
 const EXTRACTED_FILE_MAX_MODE = 0o755;
 const EXTRACTED_FILE_OWNER_MODE = 0o600;
+const MAX_SYMLINK_TARGET_BYTES = 4096;
 export const extractZipFiles = Effect.fn("ProviderArchive.extractZipFiles")(function* (
   archive: string,
   destination: string,
@@ -128,7 +142,7 @@ export const extractZipFiles = Effect.fn("ProviderArchive.extractZipFiles")(func
         if (entries.length !== names.length) return yield* new ProviderRuntimeFailure({ cause: new Error(message) });
         for (const entry of entries) {
           const dataStart = yield* zipDataOffsetEffect(handle, entry);
-          yield* extractZipEntryEffect(archive, dataStart, entry, join(destination, entry.name));
+          yield* extractZipEntryEffect(archive, dataStart, entry, join(destination, entry.name), destination);
         }
       }),
     (handle) => runtimeIO(() => handle.close()).pipe(Effect.orDie),
@@ -139,12 +153,13 @@ export const extractZipTree = Effect.fn("ProviderArchive.extractZipTree")(functi
   destination: string,
   root: string | readonly string[],
   message: string,
+  options: ExtractZipTreeOptions = {},
 ): Effect.fn.Return<void, ProviderRuntimeFailure> {
   yield* Effect.acquireUseRelease(
     runtimeIO(() => open(archive, "r")),
     (handle) =>
       Effect.gen(function* () {
-        const entries = yield* readZipDirectoryEffect(handle, (name) => isZipTreeName(name, root), message);
+        const entries = yield* readZipDirectoryEffect(handle, (name) => isZipTreeName(name, root), message, options);
         for (const entry of entries) {
           const path = join(destination, ...entry.name.replace(/\/$/u, "").split("/"));
           if (entry.name.endsWith("/")) {
@@ -153,7 +168,7 @@ export const extractZipTree = Effect.fn("ProviderArchive.extractZipTree")(functi
           }
           yield* runtimeIO(() => mkdir(dirname(path), { recursive: true }));
           const dataStart = yield* zipDataOffsetEffect(handle, entry);
-          yield* extractZipEntryEffect(archive, dataStart, entry, path);
+          yield* extractZipEntryEffect(archive, dataStart, entry, path, destination);
         }
       }),
     (handle) => runtimeIO(() => handle.close()).pipe(Effect.orDie),
@@ -174,6 +189,7 @@ const readZipDirectoryEffect = Effect.fn("ProviderArchive.readZipDirectory")(fun
   handle: FileHandle,
   accepts: (name: string) => boolean,
   message: string,
+  options: ExtractZipTreeOptions = {},
 ): Effect.fn.Return<ZipEntry[], ProviderRuntimeFailure> {
   const { size } = yield* runtimeIO(() => handle.stat());
   const tailBytes = Math.min(size, ZIP_END_MAX_BYTES);
@@ -206,24 +222,30 @@ const readZipDirectoryEffect = Effect.fn("ProviderArchive.readZipDirectory")(fun
     const extraBytes = directory.readUInt16LE(offset + 30);
     const commentBytes = directory.readUInt16LE(offset + 32);
     const unixMode = directory.readUInt32LE(offset + 38) >>> 16;
+    const unixType = unixMode & ZIP_UNIX_TYPE_MASK;
+    const name = directory.toString("utf8", offset + 46, offset + 46 + nameBytes);
+    const folder = name.endsWith("/");
+    const symlink = madeBy === 3 && unixType === ZIP_UNIX_SYMLINK && !folder;
+    const expectedType = folder ? ZIP_UNIX_DIRECTORY : symlink ? ZIP_UNIX_SYMLINK : ZIP_UNIX_REGULAR_FILE;
+    if (madeBy === 3 && unixType !== 0 && (unixType !== expectedType || (symlink && !options.links))) {
+      return yield* new ProviderRuntimeFailure({ cause: new Error(sourceText("error.provider.archiveSpecialFile")) });
+    }
     const entry: ZipEntry = {
-      name: directory.toString("utf8", offset + 46, offset + 46 + nameBytes),
+      name,
       method: directory.readUInt16LE(offset + 10),
       crc: directory.readUInt32LE(offset + 16),
       compressedBytes: directory.readUInt32LE(offset + 20),
       bytes: directory.readUInt32LE(offset + 24),
       localHeaderOffset: directory.readUInt32LE(offset + 42),
       unixPermissions: madeBy === 3 ? unixMode & ZIP_UNIX_PERMISSIONS_MASK : 0,
+      symlink,
     };
     offset += 46 + nameBytes + extraBytes + commentBytes;
-    const folder = entry.name.endsWith("/");
-    const type = folder ? ZIP_UNIX_DIRECTORY : ZIP_UNIX_REGULAR_FILE;
-    const unixType = unixMode & ZIP_UNIX_TYPE_MASK;
-    if (madeBy === 3 && unixType !== 0 && unixType !== type) {
-      return yield* new ProviderRuntimeFailure({ cause: new Error(sourceText("error.provider.archiveSpecialFile")) });
-    }
     if (folder && entry.bytes !== 0)
       return yield* new ProviderRuntimeFailure({ cause: new Error(sourceText("error.provider.archiveUnreadable")) });
+    if (symlink && (entry.bytes === 0 || entry.bytes > MAX_SYMLINK_TARGET_BYTES)) {
+      return yield* new ProviderRuntimeFailure({ cause: new Error(sourceText("error.provider.archiveSpecialFile")) });
+    }
     if ((flags & 1) !== 0 || ![0, 8].includes(entry.method) || entry.compressedBytes === 0xffffffff) {
       return yield* new ProviderRuntimeFailure({ cause: new Error(sourceText("error.provider.archiveUnreadable")) });
     }
@@ -249,7 +271,17 @@ const extractZipEntryEffect = Effect.fn("ProviderArchive.extractZipEntry")(funct
   dataStart: number,
   entry: ZipEntry,
   path: string,
+  root: string,
 ): Effect.fn.Return<void, ProviderRuntimeFailure> {
+  if (entry.symlink) {
+    const targetBytes = yield* readZipEntryBytesEffect(archive, dataStart, entry);
+    const target = targetBytes.toString("utf8");
+    if (!linkTargetStaysInRoot(root, path, target)) {
+      return yield* new ProviderRuntimeFailure({ cause: new Error(sourceText("error.provider.archiveSpecialFile")) });
+    }
+    yield* runtimeIO(() => symlink(target, path));
+    return;
+  }
   let crc = 0;
   let bytes = 0;
   const check = new Transform({
@@ -274,6 +306,33 @@ const extractZipEntryEffect = Effect.fn("ProviderArchive.extractZipEntry")(funct
     yield* runtimeIO(() => chmod(path, (entry.unixPermissions & EXTRACTED_FILE_MAX_MODE) | EXTRACTED_FILE_OWNER_MODE));
 });
 
+const readZipEntryBytesEffect = Effect.fn("ProviderArchive.readZipEntryBytes")(function* (
+  archive: string,
+  dataStart: number,
+  entry: ZipEntry,
+): Effect.fn.Return<Buffer, ProviderRuntimeFailure> {
+  const chunks: Buffer[] = [];
+  let crc = 0;
+  let bytes = 0;
+  const check = new Transform({
+    transform(chunk: Buffer, _encoding, callback) {
+      crc = crc32(chunk, crc);
+      bytes += chunk.length;
+      chunks.push(chunk);
+      callback(bytes > entry.bytes ? new Error(sourceText("error.provider.archiveUnreadable")) : null);
+    },
+  });
+  if (entry.compressedBytes === 0) {
+    return yield* new ProviderRuntimeFailure({ cause: new Error(sourceText("error.provider.archiveUnreadable")) });
+  }
+  const input = createReadStream(archive, { start: dataStart, end: dataStart + entry.compressedBytes - 1 });
+  yield* runtimeIO(() => (entry.method === 8 ? pipeline(input, createInflateRaw(), check) : pipeline(input, check)));
+  if (bytes !== entry.bytes || crc >>> 0 !== entry.crc) {
+    return yield* new ProviderRuntimeFailure({ cause: new Error(sourceText("error.provider.archiveUnreadable")) });
+  }
+  return Buffer.concat(chunks);
+});
+
 const readAtEffect = Effect.fn("ProviderArchive.readAt")(function* (
   handle: FileHandle,
   position: number,
@@ -288,6 +347,7 @@ const readAtEffect = Effect.fn("ProviderArchive.readAt")(function* (
 export const rejectNonRegularFiles = Effect.fn("ProviderArchive.rejectNonRegularFiles")(function* (
   root: string,
   options: { links?: boolean } = {},
+  archiveRoot: string = root,
 ): Effect.fn.Return<void, ProviderRuntimeFailure> {
   const entries = yield* runtimeIO(() => readdir(root, { withFileTypes: true }));
   yield* Effect.forEach(
@@ -296,12 +356,14 @@ export const rejectNonRegularFiles = Effect.fn("ProviderArchive.rejectNonRegular
       Effect.gen(function* () {
         const path = join(root, entry.name);
         const safeLink =
-          entry.isSymbolicLink() && options.links && isSafeLinkTarget(yield* runtimeIO(() => readlink(path)));
+          entry.isSymbolicLink() &&
+          options.links === true &&
+          linkTargetStaysInRoot(archiveRoot, path, yield* runtimeIO(() => readlink(path)));
         if (!safeLink && (entry.isSymbolicLink() || (!entry.isFile() && !entry.isDirectory())))
           return yield* new ProviderRuntimeFailure({
             cause: new Error(sourceText("error.provider.runtimeSpecialFile")),
           });
-        if (entry.isDirectory()) yield* rejectNonRegularFiles(path, options);
+        if (entry.isDirectory()) yield* rejectNonRegularFiles(path, options, archiveRoot);
       }),
     { concurrency: "unbounded", discard: true },
   );

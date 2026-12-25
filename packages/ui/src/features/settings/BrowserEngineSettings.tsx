@@ -86,7 +86,7 @@ export function BrowserEngineSettings(props: BrowserEngineSettingsProps) {
         <Item>
           <ItemContent>
             <ItemTitle>{t("browser.engine.customPath")}</ItemTitle>
-            <ItemDescription>{preference()?.chromiumPath ?? t("browser.engine.toggleDescription")}</ItemDescription>
+            <ItemDescription>{preference()?.chromiumPath ?? t("browser.engine.customPathDescription")}</ItemDescription>
           </ItemContent>
           <ItemActions>
             <Button

@@ -923,6 +923,23 @@
     "tr",
     "zh"
   ],
+  "browser.engine.customPathDescription": [
+    "ar",
+    "de",
+    "es",
+    "fr",
+    "he",
+    "it",
+    "ja",
+    "ko",
+    "nl",
+    "pl",
+    "pt",
+    "ru",
+    "th",
+    "tr",
+    "zh"
+  ],
   "browser.engine.disableExtension": [
     "ar",
     "de",

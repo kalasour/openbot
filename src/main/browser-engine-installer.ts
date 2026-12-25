@@ -14,7 +14,7 @@ import {
   managedChromiumRoot,
   pathIsExecutable,
 } from "../backend/browser-engine/chromium-paths";
-import { extractZipTree } from "./provider-runtime-archive";
+import { extractZipTree, rejectNonRegularFiles } from "./provider-runtime-archive";
 import type { ProviderRuntimeFailure } from "./provider-runtime-effects";
 
 const MAX_ARCHIVE_BYTES = 400 * 1024 * 1024;
@@ -69,7 +69,12 @@ export const installManagedChromium = Effect.fn("ManagedChromium.install")(funct
       try: () => mkdir(staging, { recursive: true }),
       catch: (cause) => (cause instanceof Error ? cause : new Error(failed)),
     });
-    yield* extractZipTree(archive, staging, `chrome-${platform}`, failed).pipe(
+    yield* extractZipTree(archive, staging, `chrome-${platform}`, failed, { links: true }).pipe(
+      Effect.mapError((failure: ProviderRuntimeFailure) =>
+        failure.cause instanceof Error ? failure.cause : new Error(failed),
+      ),
+    );
+    yield* rejectNonRegularFiles(staging, { links: true }).pipe(
       Effect.mapError((failure: ProviderRuntimeFailure) =>
         failure.cause instanceof Error ? failure.cause : new Error(failed),
       ),

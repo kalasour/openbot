@@ -666,3 +666,41 @@
     transform: scale(0.8);
   }
 }
+
+.computer-use-mdm-status {
+  display: flex;
+  align-items: center;
+  gap: var(--openbot-space-2);
+  padding: var(--openbot-space-2) var(--openbot-space-3);
+}
+
+.computer-use-mdm-host {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--openbot-space-3);
+  padding: var(--openbot-space-3);
+}
+
+.computer-use-mdm-host-title {
+  font-weight: 500;
+}
+
+.computer-use-mdm-host-description,
+.computer-use-mdm-host-path {
+  margin: var(--openbot-space-1) 0 0;
+  color: var(--openbot-text-muted);
+  font-size: var(--openbot-text-sm);
+}
+
+.computer-use-mdm-host-path {
+  word-break: break-all;
+  color: var(--openbot-text);
+}
+
+.computer-use-mdm-host-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--openbot-space-2);
+}

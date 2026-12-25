@@ -209,6 +209,8 @@ export const EDITABLE_FOCUS_SCRIPT = `(() => {
 export type BrowserContextMenuItem =
   | "copy-link"
   | "copy-image-address"
+  | "mdm-download-link"
+  | "mdm-download-video"
   | "separator"
   | "cut"
   | "copy"
@@ -221,14 +223,30 @@ export interface BrowserContextMenuParams {
   linkURL: string;
   srcURL: string;
   mediaType: string;
+  mdmMenus?: boolean | undefined;
+  hasMdmMedia?: boolean | undefined;
 }
 
 export function browserContextMenuItems(params: BrowserContextMenuParams): BrowserContextMenuItem[] {
   const items: BrowserContextMenuItem[] = [];
   if (params.linkURL) items.push("copy-link");
   if (params.srcURL && params.mediaType === "image") items.push("copy-image-address");
+  if (params.mdmMenus) {
+    if (params.linkURL && /^https?:|^ftp:|^magnet:/i.test(params.linkURL)) items.push("mdm-download-link");
+    if (
+      params.mediaType === "video" ||
+      params.mediaType === "audio" ||
+      (params.srcURL && /\.(m3u8|mpd)(?:$|[?#])/i.test(params.srcURL)) ||
+      params.hasMdmMedia
+    ) {
+      items.push("mdm-download-video");
+    }
+  }
   const hasSelection = params.selectionText.trim().length > 0;
-  if (!hasSelection && !params.isEditable) return items;
+  if (!hasSelection && !params.isEditable) {
+    if (items.length > 0 && (params.mdmMenus || params.linkURL || params.srcURL)) return items;
+    return items;
+  }
   if (items.length > 0) items.push("separator");
   if (hasSelection && params.isEditable) items.push("cut");
   if (hasSelection) items.push("copy");

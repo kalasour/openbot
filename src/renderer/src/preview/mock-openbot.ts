@@ -1817,6 +1817,65 @@ export function createMockOpenBot(options: MockOpenBotOptions = {}): MockOpenBot
       revealPermissionApp: async () => undefined,
       onHighlightPlacement: () => () => undefined,
     },
+    mdmBridge: {
+      getState: async () => ({
+        preference: {
+          enabled: false,
+          interceptDownloads: true,
+          detectMediaStreams: true,
+          hostPath: null,
+        },
+        connection: { state: "disabled" as const },
+        resolvedHostPath: null,
+      }),
+      setPreference: async (change) => ({
+        preference: {
+          enabled: change.enabled ?? false,
+          interceptDownloads: change.interceptDownloads ?? true,
+          detectMediaStreams: change.detectMediaStreams ?? true,
+          hostPath: change.hostPath === undefined ? null : change.hostPath,
+        },
+        connection: change.enabled
+          ? { state: "disconnected" as const, why: "not-installed" as const }
+          : { state: "disabled" as const },
+        resolvedHostPath: change.hostPath ?? null,
+      }),
+      testConnection: async () => ({
+        preference: {
+          enabled: false,
+          interceptDownloads: true,
+          detectMediaStreams: true,
+          hostPath: null,
+        },
+        connection: { state: "disabled" as const },
+        resolvedHostPath: null,
+      }),
+      pickHostPath: async () => ({
+        preference: {
+          enabled: false,
+          interceptDownloads: true,
+          detectMediaStreams: true,
+          hostPath: null,
+        },
+        connection: { state: "disabled" as const },
+        resolvedHostPath: null,
+      }),
+      clearHostPath: async () => ({
+        preference: {
+          enabled: false,
+          interceptDownloads: true,
+          detectMediaStreams: true,
+          hostPath: null,
+        },
+        connection: { state: "disabled" as const },
+        resolvedHostPath: null,
+      }),
+      listMedia: async () => [],
+      sendMedia: async () => ({ ok: false, why: "disabled" }),
+      sendLink: async () => ({ ok: false, why: "disabled" }),
+      onPreference: () => () => undefined,
+      onMediaChanged: () => () => undefined,
+    },
     openExternal: async () => undefined,
     getSentMessageStats: async () => ({ firstSentAt: "2026-10-01T09:00:00.000Z", sentCount: 40 }),
     connectProvider: async () => clone(agentStatus),

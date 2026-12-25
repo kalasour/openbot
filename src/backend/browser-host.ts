@@ -207,6 +207,7 @@ import {
 } from "./browser-tools";
 import { pageHoldsUnsentText, watchUserEdits } from "./browser-unsent-text";
 import { runCauseEffect } from "./effect-boundary";
+import type { MdmBrowserHooks } from "./mdm-browser-hooks";
 import {
   BROWSER_VALUE_MORE,
   BROWSER_VALUE_TEXT_LIMIT,
@@ -298,6 +299,11 @@ function menuAddress(value: string): string | undefined {
   return /^https?:\/\//iu.test(value) ? value : undefined;
 }
 
+function webRequestFrameUrl(details: { frame?: { url?: string } | null }, pageUrl: string): string {
+  const frameUrl = details.frame?.url;
+  return typeof frameUrl === "string" && frameUrl !== "" ? frameUrl : pageUrl;
+}
+
 function viewContextMenu(
   items: readonly BrowserContextMenuItem[],
   linkUrl: string,
@@ -309,6 +315,8 @@ function viewContextMenu(
     items: items.filter(
       (item): item is BrowserViewContextMenu["items"][number] =>
         item !== "separator" &&
+        item !== "mdm-download-link" &&
+        item !== "mdm-download-video" &&
         (item !== "copy-link" || link !== undefined) &&
         (item !== "copy-image-address" || image !== undefined),
     ),
@@ -622,6 +630,7 @@ export class BrowserHost {
   readonly #siteMemories: (agentId: string, hostname: string) => BrowserSiteMemory[];
   readonly #userBrowsing: BrowserUserBrowsing | null;
   readonly #hideFromWindowSwitchers: (window: BaseWindow) => void;
+  readonly #mdmBridge: MdmBrowserHooks | null;
   readonly #downloadsRoot: string;
   readonly #statePath: string;
   #stateWritePath: string;
@@ -732,6 +741,7 @@ export class BrowserHost {
       userBrowsing?: BrowserUserBrowsing;
       hideFromWindowSwitchers?: (window: BaseWindow) => void;
       downloadStallMs?: number;
+      mdmBridge?: MdmBrowserHooks | null;
     } = {},
   ) {
     this.#window = window;
@@ -767,6 +777,7 @@ export class BrowserHost {
     this.#siteMemories = options.siteMemories ?? (() => []);
     this.#userBrowsing = options.userBrowsing ?? null;
     this.#hideFromWindowSwitchers = options.hideFromWindowSwitchers ?? (() => {});
+    this.#mdmBridge = options.mdmBridge ?? null;
     this.#webPreferences = browserWebPreferences(options.pagePreload);
     this.#serviceWorkerPreload = options.serviceWorkerPreload;
     this.#downloadsRoot = downloadsRoot;
@@ -1271,6 +1282,14 @@ export class BrowserHost {
         const publicTab = toPublicTab(tab);
         return this.#userControlTabIds.has(tab.id) ? { ...publicTab, userControl: true as const } : publicTab;
       });
+  }
+
+  tabCookieJar(tabId: string): {
+    get: (filter: { url: string }) => Promise<Array<{ name: string; value: string }>>;
+  } | null {
+    const tab = this.#liveTab(tabId);
+    if (!tab || tab.contents.isDestroyed()) return null;
+    return tab.contents.session.cookies;
   }
 
   #liveTab(tabId: string): BrowserHostTab | undefined {
@@ -4299,6 +4318,21 @@ export class BrowserHost {
           : contents && !contents.isDestroyed()
             ? contents.getURL()
             : "";
+      if (this.#mdmBridge?.detectMediaStreams()) {
+        const tab = [...this.#tabs.values()].find((candidate) => candidate.contents.id === details.webContentsId);
+        if (tab && !tab.secret && !tab.keptSecrets) {
+          this.#mdmBridge.noteMedia({
+            tabId: tab.id,
+            url: details.url,
+            mime: "",
+            frameUrl: webRequestFrameUrl(details, pageUrl),
+            pageUrl: pageUrl || tab.contents.getURL(),
+            referrer: details.requestHeaders.Referer || details.requestHeaders.referer || "",
+            title: tab.contents.getTitle(),
+            requestHeaders: details.requestHeaders,
+          });
+        }
+      }
       callback({
         requestHeaders: browserRequestHeaders(
           details.url,
@@ -4309,6 +4343,23 @@ export class BrowserHost {
     });
     target.webRequest.onHeadersReceived((details, callback) => {
       if (details.resourceType === "mainFrame") hintRequests.note(details.url, details.responseHeaders);
+      if (this.#mdmBridge?.detectMediaStreams()) {
+        const tab = [...this.#tabs.values()].find((candidate) => candidate.contents.id === details.webContentsId);
+        if (tab && !tab.secret && !tab.keptSecrets) {
+          const headerType = details.responseHeaders?.["content-type"] ?? details.responseHeaders?.["Content-Type"];
+          const mime = Array.isArray(headerType) ? (headerType[0] ?? "") : (headerType ?? "");
+          const pageUrl = tab.contents.isDestroyed() ? "" : tab.contents.getURL();
+          this.#mdmBridge.noteMedia({
+            tabId: tab.id,
+            url: details.url,
+            mime: typeof mime === "string" ? mime.split(";")[0]?.trim() || "" : "",
+            frameUrl: webRequestFrameUrl(details, pageUrl),
+            pageUrl,
+            referrer: "",
+            title: tab.contents.isDestroyed() ? "" : tab.contents.getTitle(),
+          });
+        }
+      }
       const responseHeaders = keepSessionCookies ? headersKeepingSessionCookies(details.responseHeaders) : null;
       callback(responseHeaders ? { responseHeaders } : {});
     });
@@ -4388,80 +4439,123 @@ export class BrowserHost {
         noteDownload(message);
         this.#emitChanged();
       };
-      if (this.#activeDownloads >= MAX_ACTIVE_DOWNLOADS) {
-        event.preventDefault();
-        stopped(
-          `Download refused: ${MAX_ACTIVE_DOWNLOADS} downloads are already in progress. No file was saved. Try again when one is done.`,
-        );
-        return;
-      }
-      if (item.getTotalBytes() > MAX_DOWNLOAD_BYTES) {
-        event.preventDefault();
-        stopped(DOWNLOAD_TOO_LARGE);
-        return;
-      }
-      const safeName = downloadFileName(item.getFilename());
-      const downloadPath = uniqueDownloadPath(
-        this.#downloadsRoot,
-        safeName || `download-${Date.now()}`,
-        this.#reservedDownloadPaths,
-      );
-      this.#reservedDownloadPaths.add(downloadPath);
-      item.setSavePath(downloadPath);
-      this.#activeDownloads += 1;
-      noteDownload(`started. The file saves at ${downloadPath}. A later browser tool result says when it is complete.`);
-      let stallBytes = item.getReceivedBytes();
-      let lastProgressAt = Date.now();
-      let stallTimer: NodeJS.Timeout | undefined;
-      const stopStallTimer = () => {
-        if (!stallTimer) return;
-        clearTimeout(stallTimer);
-        this.#downloadStallTimers.delete(stallTimer);
-        stallTimer = undefined;
+      const watchTrackedDownload = (downloadPath: string) => {
+        let stallBytes = item.getReceivedBytes();
+        let lastProgressAt = Date.now();
+        let stallTimer: NodeJS.Timeout | undefined;
+        const stopStallTimer = () => {
+          if (!stallTimer) return;
+          clearTimeout(stallTimer);
+          this.#downloadStallTimers.delete(stallTimer);
+          stallTimer = undefined;
+        };
+        const noteProgress = () => {
+          const received = item.getReceivedBytes();
+          if (received <= stallBytes) return;
+          stallBytes = received;
+          lastProgressAt = Date.now();
+        };
+        const checkStall = () => {
+          stopStallTimer();
+          if (this.#destroying) return;
+          noteProgress();
+          const remainingMs = lastProgressAt + this.#downloadStallMs - Date.now();
+          if (remainingMs > 0) {
+            watchStall(remainingMs);
+            return;
+          }
+          logger.warn("Browser download stopped after it received no data", { stallMs: this.#downloadStallMs });
+          item.cancel();
+          stopped(DOWNLOAD_STALLED);
+        };
+        const watchStall = (delayMs: number) => {
+          stallTimer = setTimeout(checkStall, delayMs);
+          stallTimer.unref();
+          this.#downloadStallTimers.add(stallTimer);
+        };
+        watchStall(this.#downloadStallMs);
+        item.on("updated", () => {
+          noteProgress();
+          if (item.getState() !== "progressing" || item.getReceivedBytes() <= MAX_DOWNLOAD_BYTES) return;
+          logger.warn("Browser download stopped at the size limit", { limitBytes: MAX_DOWNLOAD_BYTES });
+          item.cancel();
+          stopped(DOWNLOAD_TOO_LARGE);
+        });
+        item.once("done", (_doneEvent, state) => {
+          stopStallTimer();
+          this.#activeDownloads -= 1;
+          this.#reservedDownloadPaths.delete(downloadPath);
+          if (state === "interrupted") stopped("Download failed before the file was complete. Try again.");
+          if (state !== "completed") return;
+          if (!tab || tab.secret || tab.keptSecrets) return;
+          const message = `Download complete: saved at ${downloadPath} (${item.getReceivedBytes()} bytes)`;
+          tab.diagnostics.add({ kind: "load", level: "info", message, ...diagnosticUrlField(item.getURL()) });
+          noteDownload(`${message}.`);
+        });
       };
-      const noteProgress = () => {
-        const received = item.getReceivedBytes();
-        if (received <= stallBytes) return;
-        stallBytes = received;
-        lastProgressAt = Date.now();
-      };
-      const checkStall = () => {
-        stopStallTimer();
-        if (this.#destroying) return;
-        noteProgress();
-        const remainingMs = lastProgressAt + this.#downloadStallMs - Date.now();
-        if (remainingMs > 0) {
-          watchStall(remainingMs);
-          return;
+      const beginTrackedDownload = (options: { preventDefault: boolean; resume: boolean }): boolean => {
+        if (this.#activeDownloads >= MAX_ACTIVE_DOWNLOADS) {
+          if (options.preventDefault) event.preventDefault();
+          else item.cancel();
+          stopped(
+            `Download refused: ${MAX_ACTIVE_DOWNLOADS} downloads are already in progress. No file was saved. Try again when one is done.`,
+          );
+          return false;
         }
-        logger.warn("Browser download stopped after it received no data", { stallMs: this.#downloadStallMs });
-        item.cancel();
-        stopped(DOWNLOAD_STALLED);
+        if (item.getTotalBytes() > MAX_DOWNLOAD_BYTES) {
+          if (options.preventDefault) event.preventDefault();
+          else item.cancel();
+          stopped(DOWNLOAD_TOO_LARGE);
+          return false;
+        }
+        const safeName = downloadFileName(item.getFilename());
+        const downloadPath = uniqueDownloadPath(
+          this.#downloadsRoot,
+          safeName || `download-${Date.now()}`,
+          this.#reservedDownloadPaths,
+        );
+        this.#reservedDownloadPaths.add(downloadPath);
+        item.setSavePath(downloadPath);
+        this.#activeDownloads += 1;
+        noteDownload(
+          `started. The file saves at ${downloadPath}. A later browser tool result says when it is complete.`,
+        );
+        if (options.resume) item.resume();
+        watchTrackedDownload(downloadPath);
+        return true;
       };
-      const watchStall = (delayMs: number) => {
-        stallTimer = setTimeout(checkStall, delayMs);
-        stallTimer.unref();
-        this.#downloadStallTimers.add(stallTimer);
-      };
-      watchStall(this.#downloadStallMs);
-      item.on("updated", () => {
-        noteProgress();
-        if (item.getState() !== "progressing" || item.getReceivedBytes() <= MAX_DOWNLOAD_BYTES) return;
-        logger.warn("Browser download stopped at the size limit", { limitBytes: MAX_DOWNLOAD_BYTES });
-        item.cancel();
-        stopped(DOWNLOAD_TOO_LARGE);
-      });
-      item.once("done", (_doneEvent, state) => {
-        stopStallTimer();
-        this.#activeDownloads -= 1;
-        this.#reservedDownloadPaths.delete(downloadPath);
-        if (state === "interrupted") stopped("Download failed before the file was complete. Try again.");
-        if (state !== "completed") return;
-        if (!tab || tab.secret || tab.keptSecrets) return;
-        const message = `Download complete: saved at ${downloadPath} (${item.getReceivedBytes()} bytes)`;
-        tab.diagnostics.add({ kind: "load", level: "info", message, ...diagnosticUrlField(item.getURL()) });
-        noteDownload(`${message}.`);
-      });
+      if (this.#mdmBridge?.interceptDownloads()) {
+        item.pause();
+        const chain = typeof item.getURLChain === "function" ? item.getURLChain() : [item.getURL()];
+        const firstUrl = chain[0] || item.getURL();
+        const lastUrl = chain.at(-1) || item.getURL();
+        void this.#mdmBridge
+          .captureDownload({
+            url: firstUrl,
+            finalUrl: lastUrl,
+            referrer: item.getInitiatorOrigin() || (tab && !tab.contents.isDestroyed() ? tab.contents.getURL() : ""),
+            pageUrl: tab && !tab.contents.isDestroyed() ? tab.contents.getURL() : "",
+            filename: item.getFilename(),
+            size: item.getTotalBytes(),
+            mime: item.getMimeType(),
+            title: tab && !tab.contents.isDestroyed() ? tab.contents.getTitle() : "",
+            private: Boolean(tab?.privateSession),
+            session: contents.session,
+          })
+          .then((accepted) => {
+            if (accepted) {
+              item.cancel();
+              noteDownload("handed to Mister Download Manager.");
+              return;
+            }
+            beginTrackedDownload({ preventDefault: false, resume: true });
+          })
+          .catch(() => {
+            beginTrackedDownload({ preventDefault: false, resume: true });
+          });
+        return;
+      }
+      beginTrackedDownload({ preventDefault: true, resume: false });
     });
   }
 
@@ -4624,12 +4718,15 @@ export class BrowserHost {
       setImmediate(() => void runCauseEffect(this.close(tab.id)).catch(() => undefined));
     });
     contents.on("context-menu", (event, params) => {
+      const mdmMenus = this.#mdmBridge?.contextMenus() === true;
       const items = browserContextMenuItems({
         selectionText: params.selectionText,
         isEditable: params.isEditable,
         linkURL: params.linkURL,
         srcURL: params.srcURL,
         mediaType: params.mediaType,
+        mdmMenus,
+        hasMdmMedia: mdmMenus ? (this.#mdmBridge?.mediaCount(tab.id) ?? 0) > 0 : false,
       });
       const viewMenu = tab.viewContextMenu;
       tab.viewContextMenu = null;
@@ -4645,12 +4742,38 @@ export class BrowserHost {
       const onPage = (act: (target: WebContents) => void) => () => {
         if (!contents.isDestroyed()) act(contents);
       };
+      const mdmLabels = this.#mdmBridge?.labels();
       Menu.buildFromTemplate(
         items.map((item) => {
           if (item === "separator") return { type: "separator" } as const;
           if (item === "copy-link") return { label: "Copy Link", click: () => clipboard.writeText(params.linkURL) };
           if (item === "copy-image-address")
             return { label: "Copy Image Address", click: () => clipboard.writeText(params.srcURL) };
+          if (item === "mdm-download-link")
+            return {
+              label: mdmLabels?.downloadLink ?? "Download link with Mister Download Manager",
+              click: () =>
+                this.#mdmBridge?.downloadLink({
+                  url: params.linkURL,
+                  pageUrl: contents.isDestroyed() ? "" : contents.getURL(),
+                  title: contents.isDestroyed() ? "" : contents.getTitle(),
+                }),
+            };
+          if (item === "mdm-download-video")
+            return {
+              label: mdmLabels?.downloadVideo ?? "Download video with Mister Download Manager",
+              click: () => {
+                const pageUrl = contents.isDestroyed() ? "" : contents.getURL();
+                const title = contents.isDestroyed() ? "" : contents.getTitle();
+                const mediaUrl = params.srcURL || params.linkURL || pageUrl;
+                this.#mdmBridge?.downloadVideo({
+                  url: mediaUrl,
+                  pageUrl,
+                  frameUrl: params.frameURL || undefined,
+                  title,
+                });
+              },
+            };
           if (item === "cut") return { label: "Cut", click: onPage((target) => target.cut()) };
           if (item === "copy") return { label: "Copy", click: onPage((target) => target.copy()) };
           if (item === "paste") return { label: "Paste", click: onPage((target) => target.paste()) };
@@ -4748,6 +4871,7 @@ export class BrowserHost {
       if (contents.isFocused()) restoreFocusAfterCommit();
     });
     contents.on("did-navigate", (_event, url) => {
+      this.#mdmBridge?.clearMedia(tab.id);
       if (this.#locations.navigated(tab.id, locationOrigin(url)) && this.#sharedLocations.delete(tab.id))
         void runCauseEffect(tab.engine.setLocation(null)).catch(() => {});
       tab.documents += 1;

@@ -50,4 +50,32 @@ export const messages = defineMessages("computerUse", {
   "computerUse.help.revealFailed": "The application could not be shown in Finder.",
   "computerUse.help.dragFailed": "The application could not be dragged.",
   "computerUse.highlight.working": "OpenBot is working in {title}",
+  "computerUse.mdm.title": "Mister Download Manager",
+  "computerUse.mdm.description":
+    "Send downloads and video streams from OpenBot’s built-in browser to Mister Download Manager on this computer.",
+  "computerUse.mdm.enabled.title": "Enable Mister Download Manager bridge",
+  "computerUse.mdm.enabled.description":
+    "When on, OpenBot can hand downloads and media streams to the Mister Download Manager native host.",
+  "computerUse.mdm.interceptDownloads.title": "Capture file downloads",
+  "computerUse.mdm.interceptDownloads.description":
+    "Pause browser downloads and send them to Mister Download Manager. If MDM declines, the browser keeps the file.",
+  "computerUse.mdm.detectMediaStreams.title": "Detect video and HLS streams",
+  "computerUse.mdm.detectMediaStreams.description":
+    "Watch network responses for HLS, DASH and media files on the active tab.",
+  "computerUse.mdm.connection.disabled": "Bridge is off",
+  "computerUse.mdm.connection.connected": "Connected (v{version})",
+  "computerUse.mdm.connection.connectedUnknown": "Connected",
+  "computerUse.mdm.connection.notInstalled": "Mister Download Manager is not installed",
+  "computerUse.mdm.connection.notRunning": "Mister Download Manager is not running",
+  "computerUse.mdm.connection.hostFailed": "Could not reach Mister Download Manager",
+  "computerUse.mdm.connection.forbidden": "Mister Download Manager refused the connection",
+  "computerUse.mdm.connection.timeout": "Mister Download Manager did not answer in time",
+  "computerUse.mdm.testConnection": "Test connection",
+  "computerUse.mdm.testing": "Testing…",
+  "computerUse.mdm.hostPath.title": "Native host binary",
+  "computerUse.mdm.hostPath.description": "Leave empty to auto-detect from Chrome Native Messaging hosts.",
+  "computerUse.mdm.hostPath.auto": "Auto-detected",
+  "computerUse.mdm.hostPath.pick": "Choose…",
+  "computerUse.mdm.hostPath.clear": "Use auto-detect",
+  "computerUse.mdm.error.load": "OpenBot could not load Mister Download Manager settings.",
 });

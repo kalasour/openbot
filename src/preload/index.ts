@@ -408,6 +408,12 @@ import {
 import { decodeHostReleaseStatusFromMain } from "./host-release-decoding";
 import { decodeMacAutomationResults } from "./mac-automation-decoding";
 import {
+  decodeMdmBridgeState,
+  decodeMdmHostReply,
+  decodeMdmMediaChanged,
+  decodeMdmMediaStreams,
+} from "./mdm-bridge-decoding";
+import {
   decodeAddOrchestratorReply,
   decodeConnectWhatsAppAgentReply,
   decodeDiscordAccessReply,
@@ -1083,6 +1089,18 @@ const openbotApi: OpenBotDesktopApi = {
     startPermissionAppDrag: decodeVoid,
     revealPermissionApp: decodeVoid,
     highlightPlacement: decodeComputerUseHighlightPlacements,
+  }),
+  mdmBridge: bridgeGroup(IPC_ENDPOINTS.mdmBridge, {
+    getState: decodeMdmBridgeState,
+    setPreference: decodeMdmBridgeState,
+    testConnection: decodeMdmBridgeState,
+    pickHostPath: decodeMdmBridgeState,
+    clearHostPath: decodeMdmBridgeState,
+    listMedia: decodeMdmMediaStreams,
+    sendMedia: decodeMdmHostReply,
+    sendLink: decodeMdmHostReply,
+    preference: decodeMdmBridgeState,
+    mediaChanged: decodeMdmMediaChanged,
   }),
   macAutomation: bridgeGroup(IPC_ENDPOINTS.macAutomation, {
     request: decodeMacAutomationResults,

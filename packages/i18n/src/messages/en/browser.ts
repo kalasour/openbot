@@ -294,4 +294,10 @@ export const messages = defineMessages("browser", {
   "browser.elementNotes.message.source": "Source",
   "browser.elementNotes.message.hint":
     "To act on an element, call openbot_browser on this tab with the target css: and the selector of the note.",
+  "browser.mdm.mediaButton": "Mister Download Manager media",
+  "browser.mdm.mediaCount": "{count}",
+  "browser.mdm.sendStream": "Send to Mister Download Manager",
+  "browser.mdm.emptyStreams": "No media streams on this tab.",
+  "browser.mdm.downloadLink": "Download link with Mister Download Manager",
+  "browser.mdm.downloadVideo": "Download video with Mister Download Manager",
 });

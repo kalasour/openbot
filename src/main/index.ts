@@ -119,6 +119,7 @@ import { macAutomationIpcHandlers } from "./ipc/mac-automation-handlers";
 import { marketplaceAgentIpcHandlers } from "./ipc/marketplace-agent-handlers";
 import { marketplaceLinkIpcHandlers } from "./ipc/marketplace-link-handlers";
 import { mcpServerIpcHandlers } from "./ipc/mcp-server-handlers";
+import { mdmBridgeIpcHandlers, wireMdmBridgeRendererEvents } from "./ipc/mdm-bridge-handlers";
 import { memoryIpcHandlers } from "./ipc/memory-handlers";
 import { messagingIpcHandlers } from "./ipc/messaging-handlers";
 import { nearWalletIpcHandlers } from "./ipc/near-wallet-handlers";
@@ -837,6 +838,7 @@ function registerIpcHandlers({
   messaging,
   mailbox,
   browser,
+  mdmBridge,
   browserPictureInPicture,
   detachedBrowserWindow,
   localSignIn,
@@ -1037,6 +1039,11 @@ function registerIpcHandlers({
         process.platform === "darwin" && systemPreferences.getMediaAccessStatus("screen") === "granted",
       openExternal: (url) => shell.openExternal(url),
       permissionHelp: computerUsePermissionHelp,
+    }),
+    ...mdmBridgeIpcHandlers({
+      mdmBridge,
+      getMainWindow: () => windows.getMainWindow(),
+      cookieJarForTab: (tabId) => browser.tabCookieJar(tabId),
     }),
     ...macAutomationIpcHandlers({ platform: process.platform }),
     ...backgroundProcessIpcHandlers({
@@ -2001,6 +2008,11 @@ if (!hasSingleInstanceLock) {
         app.quit();
       });
       registerIpcHandlers(built);
+      const stopMdmBridgeEvents = wireMdmBridgeRendererEvents(built.mdmBridge, () => [
+        windows.getMainWindow(),
+        ...windows.getChatWindows(),
+      ]);
+      teardown.push(0, "Mister Download Manager events", stopMdmBridgeEvents);
       const renewHostSignal = () =>
         void runCauseEffect(built.teamWebRtcBridge.renewHostSignal()).catch((error) =>
           logger.warn("Unable to renew the host Signal connection after sleep:", toLogValue(error)),

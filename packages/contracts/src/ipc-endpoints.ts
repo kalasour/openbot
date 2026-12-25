@@ -545,6 +545,14 @@ import type {
   TestMcpServerInput,
 } from "./ipc-mcp-servers";
 import type {
+  MdmBridgePreferenceChange,
+  MdmBridgeState,
+  MdmHostReply,
+  MdmMediaChangedEvent,
+  MdmMediaStream,
+  MdmSendMediaInput,
+} from "./ipc-mdm-bridge";
+import type {
   CreditsHold,
   MediaApprovalRead,
   ReadMediaApprovalInput,
@@ -1216,6 +1224,20 @@ export const IPC_ENDPOINTS = {
     startPermissionAppDrag: request<undefined, void>()("computer-use:start-permission-app-drag"),
     revealPermissionApp: request<undefined, void>()("computer-use:reveal-permission-app"),
     highlightPlacement: event<readonly ComputerUseHighlightPlacement[]>()("computer-use:highlight-placement"),
+  },
+  mdmBridge: {
+    getState: request<undefined, MdmBridgeState>()("mdm-bridge:get-state"),
+    setPreference: request<MdmBridgePreferenceChange, MdmBridgeState>()("mdm-bridge:set-preference"),
+    testConnection: request<undefined, MdmBridgeState>()("mdm-bridge:test-connection"),
+    pickHostPath: request<undefined, MdmBridgeState>()("mdm-bridge:pick-host-path"),
+    clearHostPath: request<undefined, MdmBridgeState>()("mdm-bridge:clear-host-path"),
+    listMedia: request<string, readonly MdmMediaStream[]>()("mdm-bridge:list-media"),
+    sendMedia: request<MdmSendMediaInput, MdmHostReply>()("mdm-bridge:send-media"),
+    sendLink: request<{ url: string; pageUrl?: string | undefined; title?: string | undefined }, MdmHostReply>()(
+      "mdm-bridge:send-link",
+    ),
+    preference: event<MdmBridgeState>()("mdm-bridge:preference"),
+    mediaChanged: event<MdmMediaChangedEvent>()("mdm-bridge:media-changed"),
   },
   macAutomation: {
     request: request<readonly MacAutomationTarget[], MacAutomationResult[]>()("mac-automation:request"),
@@ -2587,6 +2609,7 @@ export const IPC_GROUP_PATHS = {
   screenAsk: "screenAsk",
   agentDock: "agentDock",
   computerUse: "computerUse",
+  mdmBridge: "mdmBridge",
   macAutomation: "macAutomation",
   backgroundProcesses: "backgroundProcesses",
   terminal: "terminal",

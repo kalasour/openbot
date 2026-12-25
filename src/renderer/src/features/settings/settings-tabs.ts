@@ -327,6 +327,17 @@ export const navItems: ReadonlyArray<SettingsNavItem> = [
         titleKey: "computerUse.browserProfileAccess.title",
         descriptionKey: "computerUse.browserProfileAccess.description",
       },
+      { titleKey: "computerUse.mdm.title", descriptionKey: "computerUse.mdm.description" },
+      { titleKey: "computerUse.mdm.enabled.title", descriptionKey: "computerUse.mdm.enabled.description" },
+      {
+        titleKey: "computerUse.mdm.interceptDownloads.title",
+        descriptionKey: "computerUse.mdm.interceptDownloads.description",
+      },
+      {
+        titleKey: "computerUse.mdm.detectMediaStreams.title",
+        descriptionKey: "computerUse.mdm.detectMediaStreams.description",
+      },
+      { titleKey: "computerUse.mdm.hostPath.title", descriptionKey: "computerUse.mdm.hostPath.description" },
     ],
   },
   {

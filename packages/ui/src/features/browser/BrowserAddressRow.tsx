@@ -1,8 +1,11 @@
 import { INPUT_LIMITS } from "@openbot/contracts/input-limits";
 import {
   Button,
+  buttonVariants,
   CircleDot,
   Clock3,
+  DropdownMenu,
+  Film,
   Globe2,
   Input,
   Listbox,
@@ -21,7 +24,7 @@ import {
 } from "@openbot/ui/features/conversation/ConversationIcons";
 import { useText } from "@openbot/ui/text";
 import type { JSX } from "@solidjs/web";
-import { createMemo, createStore, createUniqueId, flush, Show } from "solid-js";
+import { createMemo, createStore, createUniqueId, For, flush, Show } from "solid-js";
 import { BrowserPageMenu } from "./BrowserPageMenu";
 import { BrowserProfileDot } from "./BrowserProfileColor";
 import { BrowserOwnerIcon } from "./BrowserTabIcon";
@@ -392,6 +395,39 @@ export function BrowserAddressRow(props: {
             </Button>
           );
         }}
+      </Show>
+      <Show when={props.view.mdmMedia?.enabled && (props.view.mdmMedia.streams.length ?? 0) > 0}>
+        <DropdownMenu.Root modal={false} placement="bottom-end" gutter={4}>
+          <DropdownMenu.Trigger
+            class={`no-drag ${buttonVariants({ variant: "ghost", size: "icon-sm" })} browser-mdm-media-trigger`}
+            aria-label={t("browser.mdm.mediaButton")}
+            title={t("browser.mdm.mediaButton")}
+          >
+            <Film aria-hidden="true" />
+            <span class="browser-mdm-media-count">{props.view.mdmMedia?.streams.length ?? 0}</span>
+          </DropdownMenu.Trigger>
+          <DropdownMenu.Portal>
+            <DropdownMenu.Content class="browser-mdm-media-menu">
+              <Show
+                when={(props.view.mdmMedia?.streams.length ?? 0) > 0}
+                fallback={<div class="browser-mdm-media-empty">{t("browser.mdm.emptyStreams")}</div>}
+              >
+                <For each={props.view.mdmMedia?.streams ?? []}>
+                  {(stream) => (
+                    <DropdownMenu.Item
+                      closeOnSelect
+                      class="browser-mdm-media-item"
+                      onSelect={() => props.view.mdmMedia?.onSend(stream.url)}
+                    >
+                      <span class="browser-mdm-media-kind">{stream.kind}</span>
+                      <span class="browser-mdm-media-url">{stream.title || stream.url}</span>
+                    </DropdownMenu.Item>
+                  )}
+                </For>
+              </Show>
+            </DropdownMenu.Content>
+          </DropdownMenu.Portal>
+        </DropdownMenu.Root>
       </Show>
       <BrowserPageMenu view={props.view} narrow={props.narrow} onNewTab={props.onNewTab} />
     </div>

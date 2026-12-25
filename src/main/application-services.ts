@@ -472,6 +472,8 @@ import {
 } from "./mcp-oauth-redirect-server";
 import { McpOAuthStore } from "./mcp-oauth-store";
 import { MCP_SERVER_OWNERS_FILE, McpServerOwnersStore } from "./mcp-server-owners-store";
+import { MDM_BRIDGE_PREFERENCE_FILE } from "./mdm-bridge/mdm-bridge-preference";
+import { MdmBridgeService } from "./mdm-bridge/mdm-bridge-service";
 import {
   type CreditAsksControl,
   createCreditAsksMutedStore,
@@ -770,6 +772,7 @@ const TEARDOWN_ORDER = {
   mcpHostSignIns: 29,
   meet: 29.5,
   browser: 30,
+  mdmBridge: 30.5,
   browserPictureInPicture: 40,
   detachedBrowserWindow: 40.5,
   localSignIn: 41,
@@ -893,6 +896,7 @@ export interface ApplicationServices extends RemoteSessionServices {
   dashboardPagesService: DashboardPagesService;
   workflowFoldersService: WorkflowFoldersService;
   browser: BrowserHost;
+  mdmBridge: MdmBridgeService;
   browserPictureInPicture: BrowserPictureInPicture;
   detachedBrowserWindow: DetachedBrowserWindow;
   localSignIn: LocalSignInWindows;
@@ -1904,6 +1908,12 @@ export async function createApplicationServices({
     const agent = store.get(agentId);
     return agent === undefined || agentOpenBotMemoryActive(agent);
   };
+  const mdmBridge = new MdmBridgeService({
+    path: join(app.getPath("userData"), MDM_BRIDGE_PREFERENCE_FILE),
+    userAgent: () => app.userAgentFallback || "OpenBot",
+  });
+  await runCauseEffect(mdmBridge.load());
+  teardown.push(TEARDOWN_ORDER.mdmBridge, "Mister Download Manager", () => undefined);
   const browser = new BrowserHost(mainWindow, store.downloadsRoot, join(app.getPath("userData"), BROWSER_STATE_FILE), {
     memoryLow: () => (hostMemory?.level() ?? "ok") !== "ok",
     memoryCritical: () => hostMemory?.level() === "critical",
@@ -1936,6 +1946,49 @@ export async function createApplicationServices({
       },
     },
     hideFromWindowSwitchers: hidePanelFromWindowSwitchers,
+    mdmBridge: {
+      interceptDownloads: () => mdmBridge.interceptDownloads,
+      detectMediaStreams: () => mdmBridge.detectMediaStreams,
+      contextMenus: () => mdmBridge.enabled,
+      mediaCount: (tabId) => mdmBridge.listMedia(tabId).length,
+      clearMedia: (tabId) => mdmBridge.clearTabMedia(tabId),
+      noteMedia: (input) => mdmBridge.noteMediaRequest(input),
+      captureDownload: async (input) => {
+        const reply = await mdmBridge.handOffFile({
+          url: input.url,
+          finalUrl: input.finalUrl,
+          referrer: input.referrer,
+          pageUrl: input.pageUrl,
+          filename: input.filename,
+          size: input.size,
+          mime: input.mime,
+          title: input.title,
+          private: input.private,
+          cookieJar: input.session.cookies,
+          cookieUrls: [input.url, input.finalUrl, input.pageUrl, input.referrer],
+        });
+        return mdmBridge.accepted(reply);
+      },
+      downloadLink: (input) => {
+        void mdmBridge.handOffFile({ ...input, explicit: true });
+      },
+      downloadVideo: (input) => {
+        void mdmBridge.handOffVideo({
+          url: input.url,
+          frameUrl: input.frameUrl || input.pageUrl,
+          pageUrl: input.pageUrl,
+          referrer: input.frameUrl && input.frameUrl !== input.pageUrl ? input.pageUrl : "",
+          title: input.title,
+          mime: input.mime || "",
+          kind: /\.m3u8(?:$|[?#])/i.test(input.url) ? "hls" : /\.mpd(?:$|[?#])/i.test(input.url) ? "dash" : "video",
+          ...(input.frameUrl && input.frameUrl !== input.pageUrl ? { sourcePage: input.pageUrl } : {}),
+        });
+      },
+      labels: () => ({
+        downloadLink: "Download link with Mister Download Manager",
+        downloadVideo: "Download video with Mister Download Manager",
+      }),
+    },
   });
   teardown.push(TEARDOWN_ORDER.browser, "the browser", () => runCauseEffect(browser.destroy()));
   await runCauseEffect(browser.restore(store.list().map((agent) => ({ id: agent.id, threadId: agent.threadId }))));
@@ -5979,6 +6032,7 @@ export async function createApplicationServices({
     workflowFoldersService,
     browser,
     browserPictureInPicture,
+    mdmBridge,
     detachedBrowserWindow,
     localSignIn,
     humanCheck,

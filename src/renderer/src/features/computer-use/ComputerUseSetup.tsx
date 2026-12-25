@@ -31,6 +31,7 @@ import { createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 import { desktopAnalytics } from "../../analytics";
 import { idleRestartTarget } from "../updates/updates-port";
 import { computerUsePort } from "./computer-use-port";
+import { MdmBridgeSettings } from "./MdmBridgeSettings";
 
 export interface ComputerUseSetupProps {
   variant: "settings" | "compact";
@@ -311,6 +312,10 @@ export function ComputerUseSetup(props: ComputerUseSetupProps) {
             </AlertContent>
           </Alert>
         </Show>
+      </Show>
+
+      <Show when={props.variant === "settings"}>
+        <MdmBridgeSettings />
       </Show>
 
       <Show when={error() && showPermissions()}>

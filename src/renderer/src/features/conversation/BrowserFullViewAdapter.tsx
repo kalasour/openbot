@@ -1,10 +1,11 @@
-import type { BrowserElementPickerLabels } from "@openbot/contracts/ipc";
+import type { BrowserElementPickerLabels, MdmMediaStream } from "@openbot/contracts/ipc";
 import BrowserFullView from "@openbot/ui/features/browser/BrowserFullView";
 import BrowserLocalSignInDialog from "@openbot/ui/features/browser/BrowserLocalSignInDialog";
 import type { BrowserPageMenu } from "@openbot/ui/features/browser/browser-page-cover";
 import { useText } from "@openbot/ui/text";
-import { createEffect, createMemo, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, onCleanup, onSettled, Show } from "solid-js";
 import { browserSessionHistory, canReopenBrowserTab } from "../browser/browser-tab-session";
+import { mdmBridgePort } from "../computer-use/mdm-bridge-port";
 import { serverSupportsCapability } from "../servers/server-capabilities";
 import { BrowserDockAdapter } from "./BrowserDockAdapter";
 import { createBrowserFullViewControls } from "./browser-full-view-controls";
@@ -54,7 +55,51 @@ export default function BrowserFullViewAdapter(adapter: { pane?: BrowserPaneMode
   } = useConversationViewScope();
   const { t } = useText();
   const controls = createBrowserFullViewControls();
+  const [mdmEnabled, setMdmEnabled] = createSignal(false);
+  const [mdmStreams, setMdmStreams] = createSignal<readonly MdmMediaStream[]>([]);
   const windowOpener = () => (browserCanDetach() ? openBrowserWindow : undefined);
+
+  onSettled(() => {
+    if (props.server?.kind === "remote") return;
+    let disposed = false;
+    void mdmBridgePort()
+      .mdmBridge.getState()
+      .then((state) => {
+        if (!disposed) setMdmEnabled(state.preference.enabled && state.preference.detectMediaStreams);
+      })
+      .catch(() => undefined);
+    const stopPreference = mdmBridgePort().mdmBridge.onPreference((state) => {
+      setMdmEnabled(state.preference.enabled && state.preference.detectMediaStreams);
+      if (!state.preference.enabled || !state.preference.detectMediaStreams) setMdmStreams([]);
+    });
+    const stopMedia = mdmBridgePort().mdmBridge.onMediaChanged((event) => {
+      const activeId = activeBrowserTab()?.id;
+      if (activeId && event.tabId === activeId) setMdmStreams(event.streams);
+    });
+    onCleanup(() => {
+      disposed = true;
+      stopPreference();
+      stopMedia();
+    });
+  });
+
+  createEffect(
+    () => ({
+      tabId: activeBrowserTab()?.id ?? null,
+      enabled: mdmEnabled(),
+      remote: props.server?.kind === "remote",
+    }),
+    ({ tabId, enabled, remote }) => {
+      if (!tabId || !enabled || remote) {
+        setMdmStreams([]);
+        return;
+      }
+      void mdmBridgePort()
+        .mdmBridge.listMedia(tabId)
+        .then(setMdmStreams)
+        .catch(() => setMdmStreams([]));
+    },
+  );
   const pageShownHere = {
     capturePreview: (tabId: string) => conversationPort().browser.capturePreview(tabId),
     onShowHere: activateBrowserTab,
@@ -197,6 +242,24 @@ export default function BrowserFullViewAdapter(adapter: { pane?: BrowserPaneMode
       }
       teach={full() ? teach() : undefined}
       onPickElements={elementPicker()}
+      mdmMedia={
+        mdmEnabled() && mdmStreams().length > 0
+          ? {
+              enabled: true,
+              streams: mdmStreams().map((stream) => ({
+                url: stream.url,
+                title: stream.title || stream.url,
+                kind: stream.kind,
+                mime: stream.mime,
+              })),
+              onSend: (url) => {
+                const tabId = activeBrowserTab()?.id;
+                if (!tabId) return;
+                void mdmBridgePort().mdmBridge.sendMedia({ tabId, url });
+              },
+            }
+          : undefined
+      }
       dock={
         <Show when={full()}>
           <BrowserDockAdapter tab={activeBrowserTab()} overlay={!props.runtime && props.server?.kind === "local"} />

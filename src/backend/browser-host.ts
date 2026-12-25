@@ -3008,6 +3008,25 @@ export class BrowserHost {
     reportDialog();
     return yield* Effect.gen({ self: this }, function* () {
       stopStream = yield* this.#startViewStream(tab, () => openStream(generation));
+      if (tab.managedChromium && showsPage(generation) && !stopped) {
+        yield* tab.engine.screenshot().pipe(
+          Effect.flatMap((image) =>
+            Effect.sync(() => {
+              if (!showsPage(generation) || stopped) return;
+              const size = image.getSize();
+              if (size.width < 1 || size.height < 1) return;
+              sequence += 1;
+              onFrame({
+                sequence,
+                width: size.width,
+                height: size.height,
+                image: image.toJPEG(VIEW_FRAME_QUALITY),
+              });
+            }),
+          ),
+          Effect.ignore,
+        );
+      }
       const stopOnce = () =>
         Effect.gen({ self: this }, function* () {
           tab.viewInvalidations.delete(invalidate);
@@ -5565,6 +5584,7 @@ export class BrowserHost {
   });
 
   readonly #pageStopped = Effect.fn("BrowserHost.pageStopped")(function* (this: BrowserHost, tab: BrowserHostTab) {
+    if (tab.managedChromium) return false;
     if (tab.secret) return false;
     if (tab.endingSilentPage || (!tab.contents.isDestroyed() && tab.contents.isCrashed())) return true;
     return yield* this.#leaveSilentPage(tab.id);
@@ -5577,7 +5597,7 @@ export class BrowserHost {
     afterSignIn = false,
   ) {
     const tab = this.#tabs.get(tabId);
-    if (!tab || tab.closing || tab.pendingRestore || tab.contents.isDestroyed()) return false;
+    if (!tab || tab.closing || tab.pendingRestore || tab.contents.isDestroyed() || tab.managedChromium) return false;
     const protection = tab.secret;
     const blockedBySignIn = () =>
       tab.secret !== protection || (protection !== undefined && !(afterSignIn && signInEnded(protection)));

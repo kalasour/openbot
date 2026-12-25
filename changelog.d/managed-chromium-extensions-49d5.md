@@ -11,3 +11,5 @@
   bundles, so Download Chromium succeeds on Apple Silicon and Intel Macs.
 - The managed Chromium engine runs headless and shows pages only inside OpenBot's built-in Browser
   panel. It no longer opens a separate Chrome for Testing window.
+- Local managed Chromium tabs stream a live view inside the Browser panel (with mouse and keyboard
+  control). They no longer show "This remote host does not support a live browser view."

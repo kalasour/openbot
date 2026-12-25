@@ -5436,11 +5436,20 @@ export async function createApplicationServices({
   configureServerLogoProtocols({ teamStore, remoteServers });
   const browserView = new BrowserViewClient({
     servers: remoteServers,
+    localBrowser: browser,
     onEvent: (event, owner) => {
       const contents = webContents.fromId(owner);
       sendToRenderer(contents && BrowserWindow.fromWebContents(contents), IPC_ENDPOINTS.browser.liveViewEvent, event);
     },
     writeClipboard: (text) => clipboard.writeText(text),
+    viewport: (owner) => {
+      const contents = webContents.fromId(owner);
+      const window = contents && BrowserWindow.fromWebContents(contents);
+      if (!window || window.isDestroyed()) return null;
+      const [width = 0, height = 0] = window.getContentSize();
+      if (width < 1 || height < 1) return null;
+      return { width, height };
+    },
     frameSize: (owner) => {
       const contents = webContents.fromId(owner);
       const window = contents && BrowserWindow.fromWebContents(contents);

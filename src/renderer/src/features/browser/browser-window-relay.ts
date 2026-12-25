@@ -54,7 +54,7 @@ function browserWindowModel(source: BrowserWindowSource): BrowserWindowModel {
     canReopen: canReopenBrowserTab(source.serverId()),
     canCloseTabs: true,
     liveViewTabId: remoteView || managedView ? activeTabId : null,
-    liveViewClipboard: serverSupportsCapability(server, "browser-view-clipboard"),
+    liveViewClipboard: serverSupportsCapability(server, "browser-view-clipboard") || managedView,
     shortcuts: source.macShortcuts() ? "mac" : "pc",
   };
 }

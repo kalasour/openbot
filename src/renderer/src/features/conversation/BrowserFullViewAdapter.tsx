@@ -185,7 +185,9 @@ export default function BrowserFullViewAdapter(adapter: { pane?: BrowserPaneMode
             : null
       }
       liveViewRuntime={props.browserRuntime ?? conversationPort().browser}
-      liveViewClipboard={serverSupportsCapability(props.server, "browser-view-clipboard")}
+      liveViewClipboard={
+        serverSupportsCapability(props.server, "browser-view-clipboard") || activeBrowserTab()?.managedChromium === true
+      }
       pageShownElsewhere={nativePageShownElsewhere() ? pageShownHere : undefined}
       onBack={() => setActiveRightPanel("browser")}
       onOpenFullView={full() ? undefined : () => setActiveRightPanel("browser-expanded")}
